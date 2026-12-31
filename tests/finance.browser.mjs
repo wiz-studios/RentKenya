@@ -23,6 +23,7 @@ test('landlord UI persists properties, units, tenant leases, bills, incoming cre
  await db.exec(await readFile('supabase/migrations/20261231202500_rentkenya_bulk_units.sql','utf8'));
  await db.exec(await readFile('supabase/migrations/20261231203500_rentkenya_charge_ledger.sql','utf8'));
  await db.exec(await readFile('supabase/migrations/20270101010000_rentkenya_recurring_charges.sql','utf8'));
+ await db.exec(await readFile('supabase/migrations/20270101010200_rentkenya_amount_corrections.sql','utf8'));
  await db.exec(`INSERT INTO public.rk_landlord_accounts(owner_id,status) VALUES ('${owner}','approved'); INSERT INTO public.rk_platform_admins(user_id) VALUES ('${admin}');`);
  const portProbe=createServer();await new Promise(done=>portProbe.listen(0,'127.0.0.1',done));const port=portProbe.address().port;await new Promise(done=>portProbe.close(done));
  const origin='http://127.0.0.1:'+port;
@@ -121,8 +122,15 @@ test('landlord UI persists properties, units, tenant leases, bills, incoming cre
  const chosenUnit=await page.locator('select[name="unit_id"]').inputValue();
  await page.getByLabel('Agreed monthly rent (KES)').fill('25000');
  assert.equal(await page.getByLabel('Refundable move-in deposit (KES)').inputValue(),'25000');
+ await page.getByLabel('Refundable move-in deposit (KES)').fill('25000');
+ await page.getByLabel('Agreed monthly rent (KES)').fill('95000');
  await page.getByLabel('Opening water meter reading (m³)').fill('10.500');
  await page.getByRole('button',{name:'Create lease'}).click();await status('Lease created.');await page.locator('select[name="unit_id"] option[value="'+chosenUnit+'"]').waitFor({state:'detached'});
+ await page.getByRole('button',{name:'Edit lease',exact:true}).click();
+ assert.equal(await page.getByLabel('Correct monthly rent (KES)').inputValue(),'95000.00');
+ await page.getByLabel('Correct monthly rent (KES)').fill('25000');
+ await page.getByLabel('Correction reason').fill('Wrong rent entered');
+ await page.getByRole('button',{name:'Save lease correction'}).click();await status('Lease corrected.');
  await nav('Rent bills');await page.getByLabel('Billing month').fill('2026-12');
  await page.getByRole('button',{name:'Generate rent bills'}).click();await status('1 new bill');
  const rentRow=page.locator('tbody tr').filter({has:page.getByText('Rent',{exact:true})});const ref=await rentRow.locator('code').innerText();assert.match(ref,/^RK-/);
@@ -138,6 +146,13 @@ test('landlord UI persists properties, units, tenant leases, bills, incoming cre
  await page.getByText('2.000 m³ × KES 150.00/m³',{exact:true}).waitFor();
  const depositRow=page.locator('tr').filter({hasText:'Refundable deposit'});await depositRow.waitFor();
  const depositRef=await depositRow.locator('code').innerText();assert.notEqual(ref,depositRef);
+ await depositRow.getByRole('button',{name:'Edit amount'}).click();
+ await page.getByLabel('Correct bill amount (KES)').fill('26000');await page.getByLabel('Correction reason').fill('Deposit correction');
+ await page.getByRole('button',{name:'Save bill correction'}).click();await status('Unpaid bill amount corrected.');
+ assert.match(await depositRow.innerText(),/26,000.00/);
+ await depositRow.getByRole('button',{name:'Edit amount'}).click();await page.getByLabel('Correct bill amount (KES)').fill('25000');await page.getByLabel('Correction reason').fill('Agreed deposit');
+ await page.getByRole('button',{name:'Save bill correction'}).click();await status('Unpaid bill amount corrected.');
+ assert.equal(await depositRow.locator('code').innerText(),depositRef);
  assert.match(await page.locator('.rk-strip').first().innerText(),/Rent billed[\s\S]*25,000.00/);
 
  await nav('Reconciliation');await page.getByLabel('Source nickname').fill('Test source');await page.locator('select[name=kind]').selectOption('mpesa_paybill');await page.getByLabel('Receiving account / Paybill / Till (optional)').fill('424242');await page.getByRole('button',{name:'Add payment source'}).click();await status('Payment source added');
@@ -148,7 +163,7 @@ test('landlord UI persists properties, units, tenant leases, bills, incoming cre
  await page.getByLabel('Bill / charge reference (optional)').fill(depositRef);await page.getByLabel('Amount received (KES)').fill('25000');
  await page.getByRole('button',{name:'Record confirmed payment'}).click();await status('Payment outcome: matched');
 
- await nav('Rent bills');assert.match(await page.locator('tbody tr').filter({has:page.getByText('Rent',{exact:true})}).innerText(),/10,000.00/);assert.match(await page.locator('.charge-summary').innerText(),/25,000.00 received/);
+ await nav('Rent bills');assert.match(await page.locator('tbody tr').filter({has:page.getByText('Rent',{exact:true})}).innerText(),/10,000.00/); assert.equal(await page.locator('tbody tr').filter({has:page.getByText('Rent',{exact:true})}).getByRole('button',{name:'Edit amount'}).count(),0);assert.match(await page.locator('.charge-summary').innerText(),/25,000.00 received/);
  await nav('Maintenance');
  const maintenanceUnitLabels=(await page.locator('select[name="unit_id"] option').allTextContents()).filter(label=>/\/ A(?:1|2|10)$/.test(label)).map(label=>label.split(' / ').at(-1));
  assert.deepEqual(maintenanceUnitLabels,['A1','A2','A10']);

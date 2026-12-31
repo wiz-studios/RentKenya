@@ -61,3 +61,5 @@ The charge ledger migration `20261231203500_rentkenya_charge_ledger.sql` preserv
 - The hosted `20270101010100_rentkenya_waste_cron.sql` migration schedules daily checks at 00:05 EAT; the database issues a fixed waste bill once for each active lease/month and skips deliberately waived (voided) bills. New lease creation also checks the current month. The manual monthly billing button also fills missing waste fees without reinstating deliberately voided charges.
 - In **Rent bills → Metered water billing**, record the monthly current and previous water meter readings (m³, up to three decimals). Prior readings carry forward automatically. The database calculates and locks the charge rate; zero usage records a reading without issuing a bill. Only the latest unpaid reading can be voided. This does not collect or transfer payments.
 
+
+- **Edit lease** corrects agreed rent and due day, with an optional explicit recalculation of wholly unpaid rent bills. **Edit amount** on an unpaid bill preserves its reference, original amount and reason in the audit trail. Paid/partially paid bills and calculated water amounts cannot be overridden.

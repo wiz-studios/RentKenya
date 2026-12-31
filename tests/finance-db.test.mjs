@@ -14,7 +14,7 @@ async function fixture(t){
  GRANT USAGE ON SCHEMA public,auth TO anon,authenticated;
  GRANT EXECUTE ON FUNCTION auth.uid() TO anon,authenticated;
  INSERT INTO auth.users VALUES ('${A}','a@example.invalid',now()),('${B}','b@example.invalid',now()),('${ADMIN}','admin@example.invalid',now()),('${PENDING}','pending@example.invalid',now());`);
- await db.exec(migration);await db.exec(platform);await db.exec(await readFile(new URL('../supabase/migrations/20261231202500_rentkenya_bulk_units.sql',import.meta.url),'utf8'));await db.exec(await readFile(new URL('../supabase/migrations/20261231203500_rentkenya_charge_ledger.sql',import.meta.url),'utf8'));await db.exec(await readFile(new URL('../supabase/migrations/20270101010000_rentkenya_recurring_charges.sql',import.meta.url),'utf8'));
+ await db.exec(migration);await db.exec(platform);await db.exec(await readFile(new URL('../supabase/migrations/20261231202500_rentkenya_bulk_units.sql',import.meta.url),'utf8'));await db.exec(await readFile(new URL('../supabase/migrations/20261231203500_rentkenya_charge_ledger.sql',import.meta.url),'utf8'));await db.exec(await readFile(new URL('../supabase/migrations/20270101010000_rentkenya_recurring_charges.sql',import.meta.url),'utf8'));await db.exec(await readFile(new URL('../supabase/migrations/20270101010200_rentkenya_amount_corrections.sql',import.meta.url),'utf8'));
  await db.exec(`INSERT INTO public.rk_landlord_accounts(owner_id,status) VALUES ('${A}','approved'),('${B}','approved'); INSERT INTO public.rk_platform_admins(user_id) VALUES('${ADMIN}');`);
  const role=async (id,which='authenticated')=>{await db.exec('RESET ROLE');await db.query("SELECT set_config('request.jwt.claim.sub',$1,false)",[id]);await db.exec('SET ROLE '+which);};
  const rpc=async(action,payload)=> (await db.query('SELECT public.rk_mutate($1,$2::jsonb) r',[action,JSON.stringify(payload)])).rows[0].r;
@@ -269,4 +269,28 @@ test('move-in deposit, property waste, and metered water issue distinct, immutab
  const next=(await db.query("SELECT (date_trunc('month',now() AT TIME ZONE 'Africa/Nairobi')+interval '1 month')::date::text AS period")).rows[0].period;
  assert.equal((await rpc('generate',{period:next})).waste_created,2);
  assert.ok((await snapshot()).bills.filter(b=>b.period===next&&b.charge_type==='waste').every(b=>b.amount_minor===50000));
+});
+
+test('lease and unpaid bill corrections retain references, audit history and paid balances',async t=>{
+ const {role,rpc,snapshot,seed}=await fixture(t);
+ const a=await seed('Corrections');
+ await rpc('generate',{period:'2027-01-01'});
+ let s=await snapshot();
+ const jan=s.bills.find(b=>b.period==='2027-01-01'&&b.lease_id===a.lease);
+ await rpc('import',{source_id:a.source,rows:[{external_id:'PARTIAL',reference:a.bill.reference,date:'2026-12-05',amount_minor:10000}]});
+ const r=await rpc('lease_terms',{id:a.lease,rent_minor:1000000,due_day:8,adjust_unpaid:true,reason:'Corrected agreed rent'});
+ assert.equal(r.bills_corrected,1);assert.equal(r.bills_protected,1);
+ s=await snapshot();assert.equal(s.leases.find(l=>l.id===a.lease).rent_minor,1000000);
+ assert.equal(s.bills.find(b=>b.id===a.bill.id).amount_minor,2500000);assert.equal(s.bills.find(b=>b.id===jan.id).amount_minor,1000000);
+ assert.equal(s.bills.find(b=>b.id===jan.id).due_date,'2027-01-08');assert.equal(s.bills.find(b=>b.id===jan.id).reference,jan.reference);
+ await assert.rejects(rpc('correct_bill_amount',{bill_id:a.bill.id,amount_minor:300000,reason:'Cannot edit paid'}),/active payments/);
+ await rpc('correct_bill_amount',{bill_id:jan.id,amount_minor:900000,reason:'Agreed discount'});
+ s=await snapshot();assert.equal(s.bills.find(b=>b.id===jan.id).amount_minor,900000);assert.equal(s.bills.find(b=>b.id===jan.id).reference,jan.reference);
+ assert.equal(s.audit.filter(x=>x.action==='correct_bill_amount'&&x.target_id===jan.id).length,2);
+ const unit=(await rpc('unit',{property_id:a.property,label:'A2'})).id;
+ const lease=(await rpc('lease',{unit_id:unit,tenant_id:a.tenant,start_date:'2027-01-01',rent_minor:1500000,due_day:5,deposit_minor:1500000})).id;
+ const deposit=(await snapshot()).bills.find(b=>b.lease_id===lease&&b.charge_type==='security_deposit');
+ await rpc('correct_bill_amount',{bill_id:deposit.id,amount_minor:1400000,reason:'Correct deposit'});
+ assert.equal((await snapshot()).leases.find(l=>l.id===lease).deposit_minor,1400000);
+ await role(B);await assert.rejects(rpc('lease_terms',{id:a.lease,rent_minor:100,due_day:5,reason:'Cross-owner attempt'}));await assert.rejects(rpc('correct_bill_amount',{bill_id:jan.id,amount_minor:100,reason:'Cross-owner attempt'}));
 });
