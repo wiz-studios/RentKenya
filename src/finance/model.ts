@@ -1,11 +1,11 @@
 import {parseMinor,money} from '../rent-ops/ledger';
 export {parseMinor,money};
-export type Property={id:string;name:string;location:string;property_type:string;address:string;description:string};
+export type Property={id:string;name:string;location:string;property_type:string;address:string;description:string;monthly_waste_minor?:number;water_rate_minor?:number;waste_effective_month?:string|null};
 export type Unit={id:string;property_id:string;label:string;asking_rent_minor:number;condition:'available'|'maintenance'};
 export type Tenant={id:string;name:string;phone:string;email:string};
-export type Lease={id:string;unit_id:string;tenant_id:string;start_date:string;end_date:string|null;rent_minor:number;due_day:number;first_month_policy?:'prorate'|'full'};
+export type Lease={id:string;unit_id:string;tenant_id:string;start_date:string;end_date:string|null;rent_minor:number;due_day:number;first_month_policy?:'prorate'|'full';deposit_minor?:number;meter_opening_milli?:number|null};
 export type Bill={id:string;lease_id:string;period:string;due_date:string;amount_minor:number;reference:string;voided_at:string|null;void_reason:string|null;charge_type?:ChargeType;charge_description?:string};
-export const chargeKinds=[{id:'rent',label:'Rent'},{id:'security_deposit',label:'Refundable deposit'},{id:'water',label:'Water'},{id:'electricity',label:'Electricity'},{id:'service_charge',label:'Service charge'},{id:'parking',label:'Parking'},{id:'other',label:'Other charge'}] as const;
+export const chargeKinds=[{id:'rent',label:'Rent'},{id:'security_deposit',label:'Refundable deposit'},{id:'water',label:'Water'},{id:'electricity',label:'Electricity'},{id:'service_charge',label:'Service charge'},{id:'parking',label:'Parking'},{id:'waste',label:'Waste collection'},{id:'other',label:'Other charge'}] as const;
 export type ChargeType=typeof chargeKinds[number]['id'];
 export const chargeType=(b:Bill):ChargeType=>b.charge_type||'rent';
 export const chargeLabel=(b:Bill)=>chargeKinds.find(k=>k.id===chargeType(b))?.label||'Other charge';
@@ -15,7 +15,8 @@ export type Credit={id:string;source_id:string;external_id:string;booked_date:st
 export type Allocation={id:string;receipt_id:string;bill_id:string;amount_minor:number};
 export type Maintenance={id:string;unit_id:string;title:string;details:string;priority:string;status:string;created_at:string;resolved_at:string|null};
 export type Audit={id:string;action:string;target_id:string|null;detail:Record<string,unknown>;created_at:string};
-export type Snapshot={properties:Property[];units:Unit[];tenants:Tenant[];leases:Lease[];bills:Bill[];sources:Source[];receipts:Credit[];allocations:Allocation[];maintenance:Maintenance[];audit:Audit[]};
+export type WaterReading={id:string;lease_id:string;period:string;previous_milli:number;current_milli:number;rate_minor:number;amount_minor:number;bill_id:string|null;voided_at:string|null;void_reason:string|null};
+export type Snapshot={properties:Property[];units:Unit[];tenants:Tenant[];leases:Lease[];bills:Bill[];sources:Source[];receipts:Credit[];allocations:Allocation[];maintenance:Maintenance[];audit:Audit[];water_readings?:WaterReading[]};
 export type BankRow={external_id:string;date:string;reference:string;amount_minor:number};
 export function today(){
  const parts=new Intl.DateTimeFormat('en-GB',{timeZone:'Africa/Nairobi',year:'numeric',month:'2-digit',day:'2-digit'}).formatToParts();

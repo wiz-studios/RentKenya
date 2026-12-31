@@ -22,6 +22,7 @@ test('landlord UI persists properties, units, tenant leases, bills, incoming cre
  await db.exec(await readFile('supabase/migrations/20261231195000_rentkenya_platform.sql','utf8'));
  await db.exec(await readFile('supabase/migrations/20261231202500_rentkenya_bulk_units.sql','utf8'));
  await db.exec(await readFile('supabase/migrations/20261231203500_rentkenya_charge_ledger.sql','utf8'));
+ await db.exec(await readFile('supabase/migrations/20270101010000_rentkenya_recurring_charges.sql','utf8'));
  await db.exec(`INSERT INTO public.rk_landlord_accounts(owner_id,status) VALUES ('${owner}','approved'); INSERT INTO public.rk_platform_admins(user_id) VALUES ('${admin}');`);
  const portProbe=createServer();await new Promise(done=>portProbe.listen(0,'127.0.0.1',done));const port=portProbe.address().port;await new Promise(done=>portProbe.close(done));
  const origin='http://127.0.0.1:'+port;
@@ -85,6 +86,7 @@ test('landlord UI persists properties, units, tenant leases, bills, incoming cre
  await nav('Properties & units');
  await page.getByLabel('Property name').fill('Test Court');
  await page.getByLabel('Town / county').fill('Test Town');
+ await page.getByLabel('Monthly waste fee per tenant (KES)').fill('300');await page.getByLabel('Water rate (KES per m³)').fill('150');
  await page.getByRole('button',{name:'Add property',exact:true}).click();await status('Property saved.');
  await page.getByRole('heading',{name:'Units · Test Court'}).waitFor();
  await page.getByRole('button',{name:'Add single unit',exact:true}).click();await page.getByLabel('Unit number / name').fill('U01');await page.getByLabel('Asking rent (KES)').fill('25000');
@@ -118,15 +120,22 @@ test('landlord UI persists properties, units, tenant leases, bills, incoming cre
  await page.locator('select[name="unit_id"]').selectOption({index:1});
  const chosenUnit=await page.locator('select[name="unit_id"]').inputValue();
  await page.getByLabel('Agreed monthly rent (KES)').fill('25000');
+ assert.equal(await page.getByLabel('Refundable move-in deposit (KES)').inputValue(),'25000');
+ await page.getByLabel('Opening water meter reading (m³)').fill('10.500');
  await page.getByRole('button',{name:'Create lease'}).click();await status('Lease created.');await page.locator('select[name="unit_id"] option[value="'+chosenUnit+'"]').waitFor({state:'detached'});
  await nav('Rent bills');await page.getByLabel('Billing month').fill('2026-12');
  await page.getByRole('button',{name:'Generate rent bills'}).click();await status('1 new bill');
- const ref=await page.locator('tbody code').first().innerText();assert.match(ref,/^RK-/);
- await page.locator('select[name="lease_id"]').selectOption({index:1});
- await page.locator('select[name=charge_type]').selectOption('security_deposit');
- await page.getByLabel('Charge amount (KES)').fill('25000');
- await page.getByLabel('Charge due date').fill('2026-12-05');
- await page.getByRole('button',{name:'Issue charge'}).click();await status('Charge issued.');
+ const rentRow=page.locator('tbody tr').filter({has:page.getByText('Rent',{exact:true})});const ref=await rentRow.locator('code').innerText();assert.match(ref,/^RK-/);
+  const currentMonth=new Intl.DateTimeFormat('en-CA',{timeZone:'Africa/Nairobi',year:'numeric',month:'2-digit'}).format(new Date()).slice(0,7);
+ await page.getByLabel('Billing month').fill(currentMonth);
+ await page.getByText('Monthly property waste fee',{exact:true}).waitFor();
+ await page.getByLabel('Billing month').fill('2026-12');
+ await page.getByLabel('Metered tenancy').selectOption({index:1});
+ assert.equal(await page.getByLabel('Previous meter reading (m³)').inputValue(),'10.500');
+ await page.getByLabel('Current meter reading (m³)').fill('12.500');
+ await page.getByLabel('Water bill due date').fill('2026-12-05');
+ await page.getByRole('button',{name:'Record water usage'}).click();await status('Water bill issued:');
+ await page.getByText('2.000 m³ × KES 150.00/m³',{exact:true}).waitFor();
  const depositRow=page.locator('tr').filter({hasText:'Refundable deposit'});await depositRow.waitFor();
  const depositRef=await depositRow.locator('code').innerText();assert.notEqual(ref,depositRef);
  assert.match(await page.locator('.rk-strip').first().innerText(),/Rent billed[\s\S]*25,000.00/);
@@ -139,7 +148,7 @@ test('landlord UI persists properties, units, tenant leases, bills, incoming cre
  await page.getByLabel('Bill / charge reference (optional)').fill(depositRef);await page.getByLabel('Amount received (KES)').fill('25000');
  await page.getByRole('button',{name:'Record confirmed payment'}).click();await status('Payment outcome: matched');
 
- await nav('Rent bills');assert.match(await page.locator('tbody').innerText(),/10,000.00/);assert.match(await page.locator('.charge-summary').innerText(),/25,000.00 received/);
+ await nav('Rent bills');assert.match(await page.locator('tbody tr').filter({has:page.getByText('Rent',{exact:true})}).innerText(),/10,000.00/);assert.match(await page.locator('.charge-summary').innerText(),/25,000.00 received/);
  await nav('Maintenance');
  const maintenanceUnitLabels=(await page.locator('select[name="unit_id"] option').allTextContents()).filter(label=>/\/ A(?:1|2|10)$/.test(label)).map(label=>label.split(' / ').at(-1));
  assert.deepEqual(maintenanceUnitLabels,['A1','A2','A10']);

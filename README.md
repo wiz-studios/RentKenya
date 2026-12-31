@@ -53,3 +53,11 @@ Select a property and choose **Add multiple units**. Generate a numbered sequenc
 
 ### Tenant charges and first-month rent
 The charge ledger migration `20261231203500_rentkenya_charge_ledger.sql` preserves all existing bills and introduces deposit, utilities, service, parking and other charge categories. Each charge has its own payment reference and idempotent creation request; the existing reconciliation engine allocates to the exact reference or allows same-tenant manual allocation. Rent statistics exclude non-rent charges and refundable deposits. Deposits received are gross before refunds; refund settlement is not yet supported. Set the first-month lease policy to prorated or full agreed rent. An issued rent bill is never rewritten: void an unpaid incorrect first-month bill before editing policy and regenerating. Lease dropdowns exclude maintenance and overlapping occupied or reserved units; backend checks still enforce no overlap.
+
+### Automatic tenant charges
+
+- In **Properties & units**, set the fixed monthly waste fee per tenancy and metered water rate in KES/m³. Zero disables the respective charge. Fee changes apply from the current month, never rewriting previously issued bills.
+- In **Tenants & leases**, the refundable deposit defaults to the agreed monthly rent and can be edited or set to zero. Creating the lease issues a separate deposit bill due on move-in, with its own reference.
+- The hosted `20270101010100_rentkenya_waste_cron.sql` migration schedules daily checks at 00:05 EAT; the database issues a fixed waste bill once for each active lease/month and skips deliberately waived (voided) bills. New lease creation also checks the current month. The manual monthly billing button also fills missing waste fees without reinstating deliberately voided charges.
+- In **Rent bills → Metered water billing**, record the monthly current and previous water meter readings (m³, up to three decimals). Prior readings carry forward automatically. The database calculates and locks the charge rate; zero usage records a reading without issuing a bill. Only the latest unpaid reading can be voided. This does not collect or transfer payments.
+
