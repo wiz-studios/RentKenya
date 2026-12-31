@@ -25,6 +25,7 @@ test('landlord UI persists properties, units, tenant leases, bills, incoming cre
  await db.exec(await readFile('supabase/migrations/20270101010000_rentkenya_recurring_charges.sql','utf8'));
  await db.exec(await readFile('supabase/migrations/20270101010200_rentkenya_amount_corrections.sql','utf8'));
  await db.exec(await readFile('supabase/migrations/20270101011500_rentkenya_mandatory_move_in.sql','utf8'));
+ await db.exec(await readFile('supabase/migrations/20270101012500_rentkenya_water_batch.sql','utf8'));
  await db.exec(`INSERT INTO public.rk_landlord_accounts(owner_id,status) VALUES ('${owner}','approved'); INSERT INTO public.rk_platform_admins(user_id) VALUES ('${admin}');`);
  const portProbe=createServer();await new Promise(done=>portProbe.listen(0,'127.0.0.1',done));const port=portProbe.address().port;await new Promise(done=>portProbe.close(done));
  const origin='http://127.0.0.1:'+port;
@@ -145,11 +146,11 @@ test('landlord UI persists properties, units, tenant leases, bills, incoming cre
  await page.getByLabel('Billing month').fill(currentMonth);
  await page.getByText('Monthly property waste fee',{exact:true}).waitFor();
  await page.getByLabel('Billing month').fill('2026-12');
- await page.getByLabel('Metered tenancy').selectOption({index:1});
- assert.equal(await page.getByLabel('Previous meter reading (m³)').inputValue(),'10.500');
- await page.getByLabel('Current meter reading (m³)').fill('12.500');
+ await page.getByRole('heading',{name:'Monthly billing worksheet'}).waitFor();
+ assert.equal(await page.getByLabel(/Previous meter reading \(m³\)/).inputValue(),'10.500');
+ await page.getByLabel(/Current meter reading \(m³\)/).fill('12.500');
  await page.getByLabel('Water bill due date').fill('2026-12-05');
- await page.getByRole('button',{name:'Record water usage'}).click();await status('Water bill issued:');
+ await page.getByRole('button',{name:'Save entered water readings'}).click();await status('1 water reading(s) saved; 1 bill(s) issued.');
  await page.getByText('2.000 m³ × KES 150.00/m³',{exact:true}).waitFor();
  const depositRow=page.locator('tr').filter({hasText:'Refundable deposit'});await depositRow.waitFor();
  const depositRef=await depositRow.locator('code').innerText();assert.notEqual(ref,depositRef);
@@ -176,6 +177,27 @@ test('landlord UI persists properties, units, tenant leases, bills, incoming cre
  assert.deepEqual(maintenanceUnitLabels,['A1','A2','A10']);
  await page.locator('select[name="unit_id"]').selectOption({index:1});await page.getByLabel('Issue',{exact:true}).fill('Test fixture repair');await page.getByRole('button',{name:'Add maintenance request'}).click();await status('Maintenance request recorded.');
  await page.getByLabel('Status for Test fixture repair').selectOption('resolved');await status('Maintenance status updated.');
+ // Multiple occupied units each retain independent drafts, with zero usage explicitly recorded.
+ await nav('Tenants & leases');
+ for(const [name,opening] of [['Second metered resident','20'],['Third metered resident','30']]){
+   await page.getByLabel('Tenant name').fill(name);await page.getByRole('button',{name:'Add tenant'}).click();await status('Tenant saved.');
+   await page.getByLabel('Start date').fill('2026-12-01');await page.locator('select[name="tenant_id"]').selectOption({label:name});await page.locator('select[name="unit_id"]').selectOption({index:1});
+   await page.getByLabel('Agreed monthly rent (KES)').fill('20000');await page.getByLabel('Opening water meter reading (m³)').fill(opening);
+   await page.getByRole('button',{name:'Create lease'}).click();await status('Lease created. First rent and deposit bills issued.');
+ }
+ await nav('Rent bills');await page.getByLabel('Billing month').fill('2026-12');
+ const secondWater=page.locator('.water-row').filter({hasText:'Second metered resident'}),thirdWater=page.locator('.water-row').filter({hasText:'Third metered resident'});
+ await secondWater.waitFor();await thirdWater.waitFor();
+ assert.equal(await secondWater.getByLabel(/Previous meter reading/).inputValue(),'20.000');
+ assert.equal(await thirdWater.getByLabel(/Previous meter reading/).inputValue(),'30.000');
+ await secondWater.getByLabel(/Current meter reading/).fill('21.5');
+ await thirdWater.getByLabel(/Current meter reading/).fill('30');
+ assert.match(await secondWater.innerText(),/225.00/);
+ assert.equal(await thirdWater.getByLabel(/Current meter reading/).inputValue(),'30');
+ await page.getByRole('button',{name:'Save entered water readings'}).click();await status('2 water reading(s) saved; 1 bill(s) issued.');
+ await secondWater.getByText('Water billed',{exact:true}).waitFor();await thirdWater.getByText('Zero usage recorded',{exact:true}).waitFor();
+ assert.equal(await secondWater.getByLabel(/Current meter reading/).count(),0);
+ await page.setViewportSize({width:390,height:900});assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));await page.setViewportSize({width:1440,height:900});
  await page.goto(origin+'/finance/index.html');await page.getByRole('heading',{name:'Overview',exact:true}).waitFor();await nav('Properties & units');await page.getByRole('heading',{name:'Units · Updated Court'}).waitFor();
  const other=await setupPage(second,'second@example.invalid',390,'Landlord approval pending');
  const platform=await setupPage(admin,'admin@example.invalid',1440,'Platform dashboard');

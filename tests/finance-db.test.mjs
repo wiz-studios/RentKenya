@@ -14,7 +14,7 @@ async function fixture(t){
  GRANT USAGE ON SCHEMA public,auth TO anon,authenticated;
  GRANT EXECUTE ON FUNCTION auth.uid() TO anon,authenticated;
  INSERT INTO auth.users VALUES ('${A}','a@example.invalid',now()),('${B}','b@example.invalid',now()),('${ADMIN}','admin@example.invalid',now()),('${PENDING}','pending@example.invalid',now());`);
- await db.exec(migration);await db.exec(platform);await db.exec(await readFile(new URL('../supabase/migrations/20261231202500_rentkenya_bulk_units.sql',import.meta.url),'utf8'));await db.exec(await readFile(new URL('../supabase/migrations/20261231203500_rentkenya_charge_ledger.sql',import.meta.url),'utf8'));await db.exec(await readFile(new URL('../supabase/migrations/20270101010000_rentkenya_recurring_charges.sql',import.meta.url),'utf8'));await db.exec(await readFile(new URL('../supabase/migrations/20270101010200_rentkenya_amount_corrections.sql',import.meta.url),'utf8'));await db.exec(await readFile(new URL('../supabase/migrations/20270101011500_rentkenya_mandatory_move_in.sql',import.meta.url),'utf8'));
+ await db.exec(migration);await db.exec(platform);await db.exec(await readFile(new URL('../supabase/migrations/20261231202500_rentkenya_bulk_units.sql',import.meta.url),'utf8'));await db.exec(await readFile(new URL('../supabase/migrations/20261231203500_rentkenya_charge_ledger.sql',import.meta.url),'utf8'));await db.exec(await readFile(new URL('../supabase/migrations/20270101010000_rentkenya_recurring_charges.sql',import.meta.url),'utf8'));await db.exec(await readFile(new URL('../supabase/migrations/20270101010200_rentkenya_amount_corrections.sql',import.meta.url),'utf8'));await db.exec(await readFile(new URL('../supabase/migrations/20270101011500_rentkenya_mandatory_move_in.sql',import.meta.url),'utf8'));await db.exec(await readFile(new URL('../supabase/migrations/20270101012500_rentkenya_water_batch.sql',import.meta.url),'utf8'));
  await db.exec(`INSERT INTO public.rk_landlord_accounts(owner_id,status) VALUES ('${A}','approved'),('${B}','approved'); INSERT INTO public.rk_platform_admins(user_id) VALUES('${ADMIN}');`);
  const role=async (id,which='authenticated')=>{await db.exec('RESET ROLE');await db.query("SELECT set_config('request.jwt.claim.sub',$1,false)",[id]);await db.exec('SET ROLE '+which);};
  const rpc=async(action,payload)=> (await db.query('SELECT public.rk_mutate($1,$2::jsonb) r',[action,JSON.stringify(payload)])).rows[0].r;
@@ -321,4 +321,28 @@ test('mandatory move-in charges are atomic, due at start, separate and never dup
  assert.equal(replacement.due_date,terms.start_date);assert.equal(replacement.amount_minor,3100000);
  await role(B);assert.equal((await snapshot()).bills.length,0);
  await assert.rejects(db.query("SELECT public.rk_first_rent_due()"));
+});
+
+test('monthly worksheet batch is atomic and owner-scoped, saves different meter readings, and skips duplicate billing',async t=>{
+ const {db,role,rpc,snapshot}=await fixture(t);
+ const period=(await db.query("SELECT date_trunc('month',now() AT TIME ZONE 'Africa/Nairobi')::date::text AS period")).rows[0].period;
+ const property=(await rpc('property',{name:'Monthly worksheet',water_rate_minor:15000,monthly_waste_minor:30000})).id;
+ async function tenancy(label,opening){const unit=(await rpc('unit',{property_id:property,label})).id;const tenant=(await rpc('tenant',{name:'Resident '+label})).id;return (await rpc('lease',{unit_id:unit,tenant_id:tenant,start_date:period,rent_minor:1200000,due_day:5,meter_opening_milli:opening})).id;}
+ const a=await tenancy('A1',10000),b=await tenancy('A2',20000),c=await tenancy('A3',1000);
+ const reading=(lease_id,previous_milli,current_milli)=>({lease_id,period,due_date:period,previous_milli,current_milli,expected_rate_minor:15000});
+ const one=reading(a,10000,14000),two=reading(b,20000,23000),zero=reading(c,1000,1000);
+ const batch=readings=>rpc('water_readings_batch',{period,readings});
+ await assert.rejects(batch([one,{...two,current_milli:19000}]),/below previous/);
+ assert.equal((await snapshot()).water_readings.length,0);
+ await assert.rejects(batch([one,one]),/Duplicate/);assert.equal((await snapshot()).water_readings.length,0);
+ await assert.rejects(batch([one,{...two,period:'2020-01-01'}]),/selected billing month/);
+ assert.equal((await snapshot()).water_readings.length,0);
+ const result=await batch([one,two,zero]);assert.deepEqual(result,{recorded:3,bills_created:2,amount_minor:105000});
+ let s=await snapshot();assert.equal(s.water_readings.length,3);
+ assert.equal(s.bills.filter(x=>x.charge_type==='water').length,2);
+ assert.equal(s.bills.filter(x=>x.charge_type==='rent').length,3);
+ assert.equal(s.bills.filter(x=>x.charge_type==='waste').length,3);assert.equal(s.receipts.length,0);
+ await assert.rejects(batch([one,two]));assert.equal((await snapshot()).water_readings.length,3);
+ await role(B);await assert.rejects(batch([one]));assert.equal((await snapshot()).water_readings.length,0);
+ await assert.rejects(db.query("SELECT public.rk_mutate_movein_internal('water_reading','{}')"));
 });
