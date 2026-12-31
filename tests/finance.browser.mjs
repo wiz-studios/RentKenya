@@ -26,6 +26,15 @@ test('landlord UI persists properties, units, tenant leases, bills, incoming cre
  const server=spawn(process.execPath,[resolve('node_modules/next/dist/bin/next'),'start','--hostname','127.0.0.1','--port',String(port)],{stdio:['ignore','pipe','pipe'],env:{...process.env,NEXT_TELEMETRY_DISABLED:'1'}});
  let serverOutput='';server.stdout.on('data',d=>serverOutput+=d);server.stderr.on('data',d=>serverOutput+=d);t.after(()=>{server.kill();});
  let ready=false;for(let i=0;i<120;i++){try{const response=await fetch(origin);if(response.ok){const csp=response.headers.get('content-security-policy')||'';assert.match(csp,/nonce-/);assert.match(csp,/strict-dynamic/);ready=true;break;}}catch(e){if(e instanceof assert.AssertionError)throw e;}if(server.exitCode!==null)throw Error(serverOutput);await new Promise(r=>setTimeout(r,250));}assert.ok(ready,serverOutput);
+ const nonces=new Set();
+ for(const path of ['/','/admin','/finance/index.html']){
+   const response=await fetch(origin+path);assert.ok(response.ok,path);
+   const csp=response.headers.get('content-security-policy')||'';
+   const nonce=csp.match(/'nonce-([^']+)'/)?.[1];assert.ok(nonce,path);
+   const html=await response.text();assert.ok(html.includes('nonce="'+nonce+'"'),path+' hydration scripts need the request nonce');
+   assert.match(csp,/frame-ancestors 'none'/);assert.doesNotMatch(csp,/script-src[^;]*unsafe-inline/);
+   assert.match(response.headers.get('cache-control')||'',/no-store/);nonces.add(nonce);
+ }assert.equal(nonces.size,3,'Each route request must receive a unique CSP nonce');
  const browser=await chromium.launch({executablePath:process.env.RENT_BROWSER_EXECUTABLE||undefined});t.after(()=>browser.close());
  let serial=Promise.resolve();
  async function setupPage(id,email,width=1440,expected='Overview'){
@@ -97,7 +106,7 @@ test('landlord UI persists properties, units, tenant leases, bills, incoming cre
  await nav('Rent bills');assert.match(await page.locator('tbody').innerText(),/10,000.00/);
  await nav('Maintenance');await page.locator('select[name="unit_id"]').selectOption({index:1});await page.getByLabel('Issue',{exact:true}).fill('Test fixture repair');await page.getByRole('button',{name:'Add maintenance request'}).click();await status('Maintenance request recorded.');
  await page.getByLabel('Status for Test fixture repair').selectOption('resolved');await status('Maintenance status updated.');
- await page.reload();await page.getByRole('heading',{name:'Overview',exact:true}).waitFor();await nav('Properties & units');await page.getByRole('heading',{name:'Units · Updated Court'}).waitFor();
+ await page.goto(origin+'/finance/index.html');await page.getByRole('heading',{name:'Overview',exact:true}).waitFor();await nav('Properties & units');await page.getByRole('heading',{name:'Units · Updated Court'}).waitFor();
  const other=await setupPage(second,'second@example.invalid',390,'Landlord approval pending');
  const platform=await setupPage(admin,'admin@example.invalid',1440,'Platform dashboard');
  await platform.page.getByText('second@example.invalid',{exact:true}).waitFor();
