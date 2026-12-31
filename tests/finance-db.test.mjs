@@ -14,7 +14,7 @@ async function fixture(t){
  GRANT USAGE ON SCHEMA public,auth TO anon,authenticated;
  GRANT EXECUTE ON FUNCTION auth.uid() TO anon,authenticated;
  INSERT INTO auth.users VALUES ('${A}','a@example.invalid',now()),('${B}','b@example.invalid',now()),('${ADMIN}','admin@example.invalid',now()),('${PENDING}','pending@example.invalid',now());`);
- await db.exec(migration);await db.exec(platform);await db.exec(await readFile(new URL('../supabase/migrations/20261231202500_rentkenya_bulk_units.sql',import.meta.url),'utf8'));
+ await db.exec(migration);await db.exec(platform);await db.exec(await readFile(new URL('../supabase/migrations/20261231202500_rentkenya_bulk_units.sql',import.meta.url),'utf8'));await db.exec(await readFile(new URL('../supabase/migrations/20261231203500_rentkenya_charge_ledger.sql',import.meta.url),'utf8'));
  await db.exec(`INSERT INTO public.rk_landlord_accounts(owner_id,status) VALUES ('${A}','approved'),('${B}','approved'); INSERT INTO public.rk_platform_admins(user_id) VALUES('${ADMIN}');`);
  const role=async (id,which='authenticated')=>{await db.exec('RESET ROLE');await db.query("SELECT set_config('request.jwt.claim.sub',$1,false)",[id]);await db.exec('SET ROLE '+which);};
  const rpc=async(action,payload)=> (await db.query('SELECT public.rk_mutate($1,$2::jsonb) r',[action,JSON.stringify(payload)])).rows[0].r;
@@ -186,4 +186,44 @@ test('bulk unit creation is all-or-nothing, duplicate-safe and landlord-scoped',
  await role(ADMIN);await assert.rejects(batch(a.property,[u('C101')]),/Approved landlord/);
  await role('', 'anon');await assert.rejects(batch(a.property,[u('C101')]));
  await role(A);assert.equal((await snapshot()).units.length,4);
+});
+
+test('categorized charges coexist with rent, are idempotent and scoped, and deposits reconcile separately',async t=>{
+ const {db,role,rpc,snapshot,seed}=await fixture(t);
+ const a=await seed('Rent property');
+ const charge=(type,amount,key,description='')=>({lease_id:a.lease,charge_type:type,amount_minor:amount,due_date:'2026-12-05',request_id:key,description});
+ const d=charge('security_deposit',2500000,'11111111-aaaa-4111-8111-111111111111');
+ const w=charge('water',120000,'22222222-aaaa-4222-8222-222222222222','December water');
+ const deposit=await rpc('charge',d);const water=await rpc('charge',w);
+ assert.equal(deposit.created,true);assert.equal((await rpc('charge',d)).created,false);
+ await assert.rejects(rpc('charge',{...d,amount_minor:3000000}),/conflicts/);
+ await assert.rejects(rpc('charge',{...w,charge_type:'rent'}));
+ await assert.rejects(rpc('charge',{...w,charge_type:'other',description:''}));
+ assert.equal((await rpc('generate',{period:'2026-12-01'})).created,0);
+ assert.equal((await snapshot()).bills.length,3);
+ const payment=await rpc('import',{source_id:a.source,rows:[{external_id:'DEPOSIT-1',reference:deposit.reference,date:'2026-12-05',amount_minor:2500000},{external_id:'WATER-1',reference:water.reference,date:'2026-12-05',amount_minor:120000}]});
+ assert.equal(payment.created,2);
+ const snap=await snapshot();assert.equal(snap.bills.find(x=>x.id===deposit.id).charge_type,'security_deposit');
+ assert.equal(snap.allocations.filter(x=>x.bill_id===deposit.id).reduce((n,x)=>n+x.amount_minor,0),2500000);assert.equal(snap.allocations.filter(x=>x.bill_id===a.bill.id).length,0);
+ await role(B);await assert.rejects(rpc('charge',{...d,request_id:'33333333-aaaa-4333-8333-333333333333'}),/Lease unavailable/);
+ await assert.rejects(db.query("SELECT public.rk_mutate_platform_internal('generate','{}')"));
+ await role('', 'anon');await assert.rejects(rpc('charge',d));
+});
+test('first-month full rent option and policy edits never change issued bills',async t=>{
+ const {rpc,snapshot,seed}=await fixture(t);
+ const a=await seed('Property');
+ const unit=(await rpc('unit',{property_id:a.property,label:'New unit'})).id;
+ const lease=(await rpc('lease',{unit_id:unit,tenant_id:a.tenant,start_date:'2026-12-31',rent_minor:1000000,due_day:5,first_month_policy:'full'})).id;
+ const nextUnit=(await rpc('unit',{property_id:a.property,label:'Prorated unit'})).id;
+ const nextLease=(await rpc('lease',{unit_id:nextUnit,tenant_id:a.tenant,start_date:'2026-12-31',rent_minor:1000000,due_day:5})).id;
+ assert.equal((await rpc('generate',{period:'2026-12-01'})).created,2);
+ let s=await snapshot();assert.equal(s.bills.find(x=>x.lease_id===lease).amount_minor,1000000);
+ const prorated=s.bills.find(x=>x.lease_id===nextLease);
+ assert.equal(prorated.amount_minor,32258);
+ await assert.rejects(rpc('lease_billing_policy',{id:nextLease,first_month_policy:'full'}),/already issued/);
+ await rpc('void_bill',{bill_id:prorated.id,reason:'Use agreed full rent'});
+ await rpc('lease_billing_policy',{id:nextLease,first_month_policy:'full'});
+ assert.equal((await rpc('generate',{period:'2026-12-01'})).created,1);
+ s=await snapshot();assert.equal(s.bills.find(x=>x.id===prorated.id).amount_minor,32258);assert.equal(s.bills.find(x=>x.lease_id===nextLease&&!x.voided_at).amount_minor,1000000);
+ assert.equal((await rpc('generate',{period:'2027-01-01'})).created,3);
 });

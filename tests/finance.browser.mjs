@@ -21,6 +21,7 @@ test('landlord UI persists properties, units, tenant leases, bills, incoming cre
  await db.exec(await readFile('supabase/migrations/20261231192000_rentkenya_finance.sql','utf8'));
  await db.exec(await readFile('supabase/migrations/20261231195000_rentkenya_platform.sql','utf8'));
  await db.exec(await readFile('supabase/migrations/20261231202500_rentkenya_bulk_units.sql','utf8'));
+ await db.exec(await readFile('supabase/migrations/20261231203500_rentkenya_charge_ledger.sql','utf8'));
  await db.exec(`INSERT INTO public.rk_landlord_accounts(owner_id,status) VALUES ('${owner}','approved'); INSERT INTO public.rk_platform_admins(user_id) VALUES ('${admin}');`);
  const portProbe=createServer();await new Promise(done=>portProbe.listen(0,'127.0.0.1',done));const port=portProbe.address().port;await new Promise(done=>portProbe.close(done));
  const origin='http://127.0.0.1:'+port;
@@ -103,19 +104,33 @@ test('landlord UI persists properties, units, tenant leases, bills, incoming cre
  await page.getByRole('heading',{name:'Units · Updated Court'}).waitFor();
  if(process.env.RENT_SCREENSHOTS)await page.screenshot({path:'../live-property-local.png',fullPage:true});
  await nav('Tenants & leases');await page.getByLabel('Tenant name').fill('Test Resident');await page.getByRole('button',{name:'Add tenant'}).click();await status('Tenant saved.');
+ await page.getByLabel('Start date').fill('2026-12-01');
  await page.locator('select[name="tenant_id"]').selectOption({label:'Test Resident'});
  await page.locator('select[name="unit_id"]').selectOption({index:1});
- await page.getByLabel('Start date').fill('2026-12-01');
+ const chosenUnit=await page.locator('select[name="unit_id"]').inputValue();
  await page.getByLabel('Agreed monthly rent (KES)').fill('25000');
- await page.getByRole('button',{name:'Create lease'}).click();await status('Lease created.');
+ await page.getByRole('button',{name:'Create lease'}).click();await status('Lease created.');await page.locator('select[name="unit_id"] option[value="'+chosenUnit+'"]').waitFor({state:'detached'});
  await nav('Rent bills');await page.getByLabel('Billing month').fill('2026-12');
  await page.getByRole('button',{name:'Generate rent bills'}).click();await status('1 new bill');
  const ref=await page.locator('tbody code').first().innerText();assert.match(ref,/^RK-/);
+ await page.locator('select[name="lease_id"]').selectOption({index:1});
+ await page.locator('select[name=charge_type]').selectOption('security_deposit');
+ await page.getByLabel('Charge amount (KES)').fill('25000');
+ await page.getByLabel('Charge due date').fill('2026-12-05');
+ await page.getByRole('button',{name:'Issue charge'}).click();await status('Charge issued.');
+ const depositRow=page.locator('tr').filter({hasText:'Refundable deposit'});await depositRow.waitFor();
+ const depositRef=await depositRow.locator('code').innerText();assert.notEqual(ref,depositRef);
+ assert.match(await page.locator('.rk-strip').first().innerText(),/Rent billed[\s\S]*25,000.00/);
+
  await nav('Reconciliation');await page.getByLabel('Source nickname').fill('Test source');await page.locator('select[name=kind]').selectOption('mpesa_paybill');await page.getByLabel('Receiving account / Paybill / Till (optional)').fill('424242');await page.getByRole('button',{name:'Add payment source'}).click();await status('Payment source added');
  await page.getByLabel('Statement CSV').fill('transaction_id,date,reference,amount\nLOCAL-TEST-1,2026-12-05,'+ref+',10000.00');
  await page.getByRole('button',{name:'Preview import'}).click();
  await page.getByRole('button',{name:'Apply imported credits'}).click();await status('Statement processed.');
- await nav('Rent bills');assert.match(await page.locator('tbody').innerText(),/10,000.00/);
+ await page.getByLabel('Transaction / receipt ID').fill('LOCAL-DEPOSIT-1');await page.getByLabel('Payment date').fill('2026-12-05');
+ await page.getByLabel('Bill / charge reference (optional)').fill(depositRef);await page.getByLabel('Amount received (KES)').fill('25000');
+ await page.getByRole('button',{name:'Record confirmed payment'}).click();await status('Payment outcome: matched');
+
+ await nav('Rent bills');assert.match(await page.locator('tbody').innerText(),/10,000.00/);assert.match(await page.locator('.charge-summary').innerText(),/25,000.00 received/);
  await nav('Maintenance');await page.locator('select[name="unit_id"]').selectOption({index:1});await page.getByLabel('Issue',{exact:true}).fill('Test fixture repair');await page.getByRole('button',{name:'Add maintenance request'}).click();await status('Maintenance request recorded.');
  await page.getByLabel('Status for Test fixture repair').selectOption('resolved');await status('Maintenance status updated.');
  await page.goto(origin+'/finance/index.html');await page.getByRole('heading',{name:'Overview',exact:true}).waitFor();await nav('Properties & units');await page.getByRole('heading',{name:'Units · Updated Court'}).waitFor();

@@ -3,8 +3,12 @@ export {parseMinor,money};
 export type Property={id:string;name:string;location:string;property_type:string;address:string;description:string};
 export type Unit={id:string;property_id:string;label:string;asking_rent_minor:number;condition:'available'|'maintenance'};
 export type Tenant={id:string;name:string;phone:string;email:string};
-export type Lease={id:string;unit_id:string;tenant_id:string;start_date:string;end_date:string|null;rent_minor:number;due_day:number};
-export type Bill={id:string;lease_id:string;period:string;due_date:string;amount_minor:number;reference:string;voided_at:string|null;void_reason:string|null};
+export type Lease={id:string;unit_id:string;tenant_id:string;start_date:string;end_date:string|null;rent_minor:number;due_day:number;first_month_policy?:'prorate'|'full'};
+export type Bill={id:string;lease_id:string;period:string;due_date:string;amount_minor:number;reference:string;voided_at:string|null;void_reason:string|null;charge_type?:ChargeType;charge_description?:string};
+export const chargeKinds=[{id:'rent',label:'Rent'},{id:'security_deposit',label:'Refundable deposit'},{id:'water',label:'Water'},{id:'electricity',label:'Electricity'},{id:'service_charge',label:'Service charge'},{id:'parking',label:'Parking'},{id:'other',label:'Other charge'}] as const;
+export type ChargeType=typeof chargeKinds[number]['id'];
+export const chargeType=(b:Bill):ChargeType=>b.charge_type||'rent';
+export const chargeLabel=(b:Bill)=>chargeKinds.find(k=>k.id===chargeType(b))?.label||'Other charge';
 export type Source={id:string;name:string;kind:string;provider:string;destination:string;instructions:string;active:boolean};
 export const paymentKinds=[{id:"bank",label:"Bank account"},{id:"mpesa_paybill",label:"M-Pesa Paybill"},{id:"mpesa_till",label:"M-Pesa Till"},{id:"mobile_money",label:"Mobile money"},{id:"cash",label:"Cash / manual receipt"},{id:"other",label:"Other payment method"}];
 export type Credit={id:string;source_id:string;external_id:string;booked_date:string;reference:string;amount_minor:number;reversed_at:string|null;reversal_reason:string|null};
@@ -18,16 +22,24 @@ export function today(){
  const by=Object.fromEntries(parts.map(p=>[p.type,p.value]));return by.year+'-'+by.month+'-'+by.day;
 }
 export function activeLease(l:Lease,on=today()){return l.start_date<=on&&(!l.end_date||l.end_date>=on);}
+export function availableUnits(s:Snapshot,start:string,end:string){
+ if(!start||(end&&end<start))return [];
+ const last=end||'9999-12-31';
+ return s.units.filter(u=>u.condition==='available'&&!s.leases.some(l=>l.unit_id===u.id&&l.start_date<=last&&(!l.end_date||l.end_date>=start)));
+}
 export function unitLabel(s:Snapshot,id:string){const u=s.units.find(u=>u.id===id);return u?(s.properties.find(p=>p.id===u.property_id)?.name||'Property')+' / '+u.label:'Unit unavailable';}
 export function billName(s:Snapshot,b:Bill){const l=s.leases.find(l=>l.id===b.lease_id);return l?{tenant:s.tenants.find(t=>t.id===l.tenant_id)?.name||'Tenant unavailable',unit:unitLabel(s,l.unit_id),tenantId:l.tenant_id}:{tenant:'Tenant unavailable',unit:'Unit unavailable',tenantId:''};}
 export const paid=(s:Snapshot,id:string)=>s.allocations.filter(a=>a.bill_id===id&&s.receipts.some(r=>r.id===a.receipt_id&&!r.reversed_at)).reduce((n,a)=>n+a.amount_minor,0);
 export const outstanding=(s:Snapshot,b:Bill)=>b.voided_at?0:Math.max(0,b.amount_minor-paid(s,b.id));
 export const remaining=(s:Snapshot,r:Credit)=>r.reversed_at?0:r.amount_minor-s.allocations.filter(a=>a.receipt_id===r.id).reduce((n,a)=>n+a.amount_minor,0);
 export function totals(s:Snapshot,period:string){
- const bills=s.bills.filter(b=>!b.voided_at&&b.period===period);
+ const bills=s.bills.filter(b=>!b.voided_at&&b.period===period&&chargeType(b)==='rent');
+ const other=s.bills.filter(b=>!b.voided_at&&b.period===period&&chargeType(b)!=='rent'&&chargeType(b)!=='security_deposit');
+ const deposits=s.bills.filter(b=>!b.voided_at&&b.period===period&&chargeType(b)==='security_deposit');
+ const sum=(items:Bill[])=>({billed:items.reduce((n,b)=>n+b.amount_minor,0),collected:items.reduce((n,b)=>n+paid(s,b.id),0),due:items.reduce((n,b)=>n+outstanding(s,b),0)});
  const expected=bills.reduce((n,b)=>n+b.amount_minor,0);
  const collected=bills.reduce((n,b)=>n+paid(s,b.id),0);
- return {expected,collected,due:expected-collected,overdue:s.bills.filter(b=>!b.voided_at&&b.due_date<today()).reduce((n,b)=>n+outstanding(s,b),0),unallocated:s.receipts.reduce((n,r)=>n+remaining(s,r),0),paid:bills.filter(b=>outstanding(s,b)===0).length,total:bills.length};
+ return {expected,collected,due:expected-collected,other:sum(other),deposits:sum(deposits),overdue:s.bills.filter(b=>!b.voided_at&&chargeType(b)==='rent'&&b.due_date<today()).reduce((n,b)=>n+outstanding(s,b),0),unallocated:s.receipts.reduce((n,r)=>n+remaining(s,r),0),paid:bills.filter(b=>outstanding(s,b)===0).length,total:bills.length};
 }
 export function eligible(s:Snapshot,r:Credit){
  const alloc=s.allocations.find(a=>a.receipt_id===r.id);
@@ -89,5 +101,5 @@ export function statement(s:Snapshot,tenant:string){
  const bills=s.bills.filter(b=>billName(s,b).tenantId===tenant);
  const cell=(v:unknown)=>'"'+String(v??'').replace(/^[=+\-@\t\r\n]/,m=>"'"+m).replace(/"/g,'""')+'"';
  const dec=(v:number)=>(v/100).toFixed(2);
- return [['billing_month','unit','bill_reference','due_date','billed_kes','allocated_kes','balance_kes','status'],...bills.map(b=>[b.period.slice(0,7),billName(s,b).unit,b.reference,b.due_date,dec(b.amount_minor),dec(paid(s,b.id)),dec(outstanding(s,b)),billStatus(s,b)])].map(row=>row.map(cell).join(',')).join('\r\n');
+ return [['billing_month','unit','bill_reference','charge_type','description','due_date','billed_kes','allocated_kes','balance_kes','status'],...bills.map(b=>[b.period.slice(0,7),billName(s,b).unit,b.reference,chargeLabel(b),b.charge_description||'',b.due_date,dec(b.amount_minor),dec(paid(s,b.id)),dec(outstanding(s,b)),billStatus(s,b)])].map(row=>row.map(cell).join(',')).join('\r\n');
 }
