@@ -13,7 +13,7 @@
     "test": "node --experimental-strip-types --test tests/ledger.test.mjs",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "test:browser": "node --test tests/workspace.browser.mjs",
-    "test:finance": "node --test tests/finance-db.test.mjs",
+    "test:finance": "node --test tests/finance-db.test.mjs tests/finance-model.test.mjs",
     "test:finance:browser": "node --test tests/finance.browser.mjs",
     "start": "next start"
   },

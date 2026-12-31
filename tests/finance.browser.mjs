@@ -26,6 +26,7 @@ test('landlord UI persists properties, units, tenant leases, bills, incoming cre
  await db.exec(await readFile('supabase/migrations/20270101010200_rentkenya_amount_corrections.sql','utf8'));
  await db.exec(await readFile('supabase/migrations/20270101011500_rentkenya_mandatory_move_in.sql','utf8'));
  await db.exec(await readFile('supabase/migrations/20270101012500_rentkenya_water_batch.sql','utf8'));
+ await db.exec(await readFile('supabase/migrations/20270101014000_rentkenya_lifecycle.sql','utf8'));
  await db.exec(`INSERT INTO public.rk_landlord_accounts(owner_id,status) VALUES ('${owner}','approved'); INSERT INTO public.rk_platform_admins(user_id) VALUES ('${admin}');`);
  const portProbe=createServer();await new Promise(done=>portProbe.listen(0,'127.0.0.1',done));const port=portProbe.address().port;await new Promise(done=>portProbe.close(done));
  const origin='http://127.0.0.1:'+port;
@@ -198,6 +199,34 @@ test('landlord UI persists properties, units, tenant leases, bills, incoming cre
  await secondWater.getByText('Water billed',{exact:true}).waitFor();await thirdWater.getByText('Zero usage recorded',{exact:true}).waitFor();
  assert.equal(await secondWater.getByLabel(/Current meter reading/).count(),0);
  await page.setViewportSize({width:390,height:900});assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));await page.setViewportSize({width:1440,height:900});
+ // Move out a real synthetic tenancy, retain issued agreed charges, and document an actual sample refund.
+ await nav('Tenants & leases');
+ const oldLeaseRow=page.locator('tr').filter({has:page.getByRole('button',{name:'End lease',exact:true})}).filter({hasText:'Test Resident'});
+ await oldLeaseRow.getByRole('button',{name:'End lease'}).click();
+ const moveOut=await page.getByLabel('Final occupancy date').inputValue();
+ await page.getByLabel('Retain existing final-month charges as agreed').check();
+ await page.getByLabel('Reason for retaining final-month charges (if selected)').fill('Agreed final-month charges retained');
+ await page.getByRole('button',{name:'Confirm end date'}).click();await status('Lease end date saved.');
+ const refundRow=page.locator('tr').filter({has:page.getByRole('button',{name:'Record deposit refund'})}).filter({hasText:'Test Resident'});
+ await refundRow.getByRole('button',{name:'Record deposit refund'}).click();
+ await page.getByLabel('Refund amount (KES)').fill('5000');await page.getByLabel('Refund payment method').fill('Cash');await page.getByLabel('Refund transaction / receipt reference').fill('LOCAL-REFUND-1');await page.getByLabel('I confirm the refund was actually paid to the tenant.').check();
+ await page.getByRole('button',{name:'Save confirmed refund'}).click();await status('Confirmed deposit refund recorded.');
+ await page.getByText('LOCAL-REFUND-1',{exact:true}).waitFor();
+ assert.match(await refundRow.innerText(),/20,000.00/);
+ const tomorrow=new Date(Date.parse(moveOut+'T00:00:00Z')+86400000).toISOString().slice(0,10);
+ await page.getByLabel('Start date').fill(tomorrow);
+ assert.ok(await page.locator('select[name="unit_id"] option[value="'+chosenUnit+'"]').count());
+ // Correct an allocation without reversing the original confirmed receipt.
+ await nav('Credits & audit');const correctionRow=page.locator('tr').filter({has:page.getByRole('button',{name:'Release allocation'})}).filter({hasText:'LOCAL-TEST-1'});
+ await correctionRow.getByRole('button',{name:'Release allocation'}).click();await page.getByLabel('Allocation correction reason').fill('Reassign a mistaken amount');await page.getByRole('button',{name:'Confirm release'}).click();await status('Allocation released. Confirmed receipt retained.');
+ await nav('Statements');await page.getByLabel('Statement tenant').selectOption({label:'Test Resident'});
+ await page.getByText(/Unallocated credit for selected tenant:.*10,000.00/).waitFor();
+ async function csv(button){const [dl]=await Promise.all([page.waitForEvent('download'),page.getByRole('button',{name:button,exact:true}).click()]);return await readFile(await dl.path(),'utf8');}
+ const billsCSV=await csv('Export CSV');assert.match(billsCSV,new RegExp(ref));assert.match(billsCSV,new RegExp(depositRef));
+ const receiptCSV=await csv('Export receipts CSV');assert.match(receiptCSV,/LOCAL-TEST-1/);assert.match(receiptCSV,/LOCAL-DEPOSIT-1/);assert.match(receiptCSV,/"10000.00","0.00","10000.00"/);
+ const refundCSV=await csv('Export refunds CSV');assert.match(refundCSV,/LOCAL-REFUND-1/);assert.match(refundCSV,/"5000.00"/);
+ await page.setViewportSize({width:390,height:900});assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));await page.setViewportSize({width:1440,height:900});
+ await nav('Reconciliation');await page.setViewportSize({width:390,height:900});assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));await page.setViewportSize({width:1440,height:900});
  await page.goto(origin+'/finance/index.html');await page.getByRole('heading',{name:'Overview',exact:true}).waitFor();await nav('Properties & units');await page.getByRole('heading',{name:'Units · Updated Court'}).waitFor();
  const other=await setupPage(second,'second@example.invalid',390,'Landlord approval pending');
  const platform=await setupPage(admin,'admin@example.invalid',1440,'Platform dashboard');

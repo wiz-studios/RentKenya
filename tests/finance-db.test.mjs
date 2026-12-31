@@ -14,7 +14,7 @@ async function fixture(t){
  GRANT USAGE ON SCHEMA public,auth TO anon,authenticated;
  GRANT EXECUTE ON FUNCTION auth.uid() TO anon,authenticated;
  INSERT INTO auth.users VALUES ('${A}','a@example.invalid',now()),('${B}','b@example.invalid',now()),('${ADMIN}','admin@example.invalid',now()),('${PENDING}','pending@example.invalid',now());`);
- await db.exec(migration);await db.exec(platform);await db.exec(await readFile(new URL('../supabase/migrations/20261231202500_rentkenya_bulk_units.sql',import.meta.url),'utf8'));await db.exec(await readFile(new URL('../supabase/migrations/20261231203500_rentkenya_charge_ledger.sql',import.meta.url),'utf8'));await db.exec(await readFile(new URL('../supabase/migrations/20270101010000_rentkenya_recurring_charges.sql',import.meta.url),'utf8'));await db.exec(await readFile(new URL('../supabase/migrations/20270101010200_rentkenya_amount_corrections.sql',import.meta.url),'utf8'));await db.exec(await readFile(new URL('../supabase/migrations/20270101011500_rentkenya_mandatory_move_in.sql',import.meta.url),'utf8'));await db.exec(await readFile(new URL('../supabase/migrations/20270101012500_rentkenya_water_batch.sql',import.meta.url),'utf8'));
+ await db.exec(migration);await db.exec(platform);await db.exec(await readFile(new URL('../supabase/migrations/20261231202500_rentkenya_bulk_units.sql',import.meta.url),'utf8'));await db.exec(await readFile(new URL('../supabase/migrations/20261231203500_rentkenya_charge_ledger.sql',import.meta.url),'utf8'));await db.exec(await readFile(new URL('../supabase/migrations/20270101010000_rentkenya_recurring_charges.sql',import.meta.url),'utf8'));await db.exec(await readFile(new URL('../supabase/migrations/20270101010200_rentkenya_amount_corrections.sql',import.meta.url),'utf8'));await db.exec(await readFile(new URL('../supabase/migrations/20270101011500_rentkenya_mandatory_move_in.sql',import.meta.url),'utf8'));await db.exec(await readFile(new URL('../supabase/migrations/20270101012500_rentkenya_water_batch.sql',import.meta.url),'utf8'));await db.exec(await readFile(new URL('../supabase/migrations/20270101014000_rentkenya_lifecycle.sql',import.meta.url),'utf8'));
  await db.exec(`INSERT INTO public.rk_landlord_accounts(owner_id,status) VALUES ('${A}','approved'),('${B}','approved'); INSERT INTO public.rk_platform_admins(user_id) VALUES('${ADMIN}');`);
  const role=async (id,which='authenticated')=>{await db.exec('RESET ROLE');await db.query("SELECT set_config('request.jwt.claim.sub',$1,false)",[id]);await db.exec('SET ROLE '+which);};
  const rpc=async(action,payload)=> (await db.query('SELECT public.rk_mutate($1,$2::jsonb) r',[action,JSON.stringify(payload)])).rows[0].r;
@@ -68,7 +68,7 @@ test('exact-reference import is atomic, duplicate-safe, capped, and reversal pre
  await assert.rejects(rpc('import',{source_id:a.source,rows:[row,wrong]}));
  assert.equal((await snapshot()).receipts.length,0);
  let r=await rpc('import',{source_id:a.source,rows:[row,row,{...row,external_id:'BANK-B',amount_minor:2000000},{...row,external_id:'UNKNOWN',reference:'',amount_minor:700000}]});
- assert.deepEqual(r.rows.map(x=>x.status),['partial','duplicate','partial','unallocated']);
+ assert.deepEqual(r.rows.map(x=>x.status),['partial','duplicate','overpayment','unallocated']);
  let s=await snapshot();assert.equal(s.receipts.length,3);
  assert.equal(s.allocations.reduce((n,a)=>n+a.amount_minor,0),2500000);
  assert.equal((await rpc('import',{source_id:a.source,rows:[row]})).created,0);
@@ -345,4 +345,78 @@ test('monthly worksheet batch is atomic and owner-scoped, saves different meter 
  await assert.rejects(batch([one,two]));assert.equal((await snapshot()).water_readings.length,3);
  await role(B);await assert.rejects(batch([one]));assert.equal((await snapshot()).water_readings.length,0);
  await assert.rejects(db.query("SELECT public.rk_mutate_movein_internal('water_reading','{}')"));
+});
+
+test('automatic rent is private, idempotent, respects ended and suspended leases, and never restores a voided charge',async t=>{
+ const {db,role,rpc,snapshot,seed}=await fixture(t);
+ const a=await seed('Scheduler court');
+ const job=async(owner,period,asOf)=>(await db.query('SELECT public.rk_generate_rent_internal($1,$2::date,$3::date) AS n',[owner,period,asOf])).rows[0].n;
+ await assert.rejects(job(A,'2027-01-01','2027-01-02'));
+ await db.exec('RESET ROLE');assert.equal(await job(A,'2027-01-01','2027-01-02'),1);assert.equal(await job(A,'2027-01-01','2027-01-02'),0);
+ await role(A);let s=await snapshot();const bill=s.bills.find(b=>b.lease_id===a.lease&&b.period==='2027-01-01'&&b.charge_type==='rent');
+ assert.equal(bill.amount_minor,2500000);assert.equal(bill.due_date,'2027-01-05');
+ await rpc('void_bill',{bill_id:bill.id,reason:'Agreed waiver'});
+ await db.exec('RESET ROLE');assert.equal(await job(A,'2027-01-01','2027-01-03'),0);
+ await role(A);await rpc('end_lease',{id:a.lease,end_date:'2026-12-31'});
+ await db.exec('RESET ROLE');assert.equal(await job(A,'2027-02-01','2027-02-01'),0);
+ await role(B);const b=await seed('Suspended court');await db.exec('RESET ROLE');await db.query("UPDATE public.rk_landlord_accounts SET status='suspended' WHERE owner_id=$1",[B]);assert.equal(await job(B,'2027-01-01','2027-01-02'),0);
+ await role(A);s=await snapshot();assert.equal(s.bills.filter(b=>b.lease_id===a.lease&&b.period==='2027-01-01'&&!b.voided_at).length,0);
+ await assert.rejects(db.query('SELECT public.rk_daily_rent_billing()'));
+});
+test('move-out preserves agreed charges and releases unit; deposit refunds cannot exceed confirmed funds or cross owners',async t=>{
+ const {db,role,rpc,snapshot,seed}=await fixture(t);
+ const a=await seed('Lifecycle court');
+ const deposit=(await snapshot()).bills.find(b=>b.lease_id===a.lease&&b.charge_type==='security_deposit');
+ await rpc('import',{source_id:a.source,rows:[{external_id:'DEPOSIT',reference:deposit.reference,date:'2026-12-05',amount_minor:2500000},{external_id:'RENT',reference:a.bill.reference,date:'2026-12-05',amount_minor:2500000}]});
+ const refund={lease_id:a.lease,amount_minor:1500000,refunded_on:'2026-12-17',reference:'REFUND-001',method:'Bank transfer',notes:'Confirmed actual refund',confirmed:true};
+ await assert.rejects(rpc('record_deposit_refund',refund),/ended tenancies/);
+ await assert.rejects(rpc('end_lease',{id:a.lease,end_date:'2026-12-16'}),/resolve the bills|issued rent/i);
+ await assert.rejects(rpc('end_lease',{id:a.lease,end_date:'2026-12-16',retain_issued_charges:true}),/Explain why/);
+ await rpc('end_lease',{id:a.lease,end_date:'2026-12-16',retain_issued_charges:true,reason:'Agreed paid final rent retained'});
+ assert.equal((await snapshot()).leases.find(l=>l.id===a.lease).end_date,'2026-12-16');
+ const next=(await rpc('tenant',{name:'Next resident'})).id;
+ await assert.rejects(rpc('lease',{unit_id:a.unit,tenant_id:next,start_date:'2026-12-16',rent_minor:1200000,due_day:5}),/overlapping/);
+ await rpc('lease',{unit_id:a.unit,tenant_id:next,start_date:'2026-12-17',rent_minor:1200000,due_day:5});
+ await assert.rejects(rpc('record_deposit_refund',{...refund,confirmed:false}),/Confirm the refund/);
+ await assert.rejects(rpc('record_deposit_refund',{...refund,amount_minor:2500001}),/exceeds/);
+ const first=await rpc('record_deposit_refund',refund);assert.equal(first.created,true);
+ assert.equal((await rpc('record_deposit_refund',refund)).created,false);
+ await assert.rejects(rpc('record_deposit_refund',{...refund,amount_minor:1500001}),/reference already used/);
+ await assert.rejects(rpc('record_deposit_refund',{...refund,reference:'REFUND-002',amount_minor:1000001}),/exceeds/);
+ await rpc('record_deposit_refund',{...refund,reference:'REFUND-002',amount_minor:1000000});
+ let s=await snapshot();assert.equal(s.deposit_refunds.length,2);assert.equal(s.deposit_refunds.reduce((n,r)=>n+r.amount_minor,0),2500000);
+ assert.equal(s.receipts.length,2);assert.equal(s.allocations.filter(r=>r.bill_id===deposit.id).reduce((n,r)=>n+r.amount_minor,0),2500000);
+ await rpc('void_deposit_refund',{id:first.id,reason:'Duplicate entry correction'});
+ s=await snapshot();assert.ok(s.deposit_refunds.find(r=>r.id===first.id).voided_at);
+ await role(B);assert.equal((await snapshot()).deposit_refunds.length,0);await assert.rejects(rpc('void_deposit_refund',{id:first.id,reason:'Cross owner'}));await assert.rejects(rpc('record_deposit_refund',refund));
+ assert.equal((await db.query('SELECT * FROM public.rk_deposit_refunds')).rows.length,0);
+ await assert.rejects(db.query('DELETE FROM public.rk_deposit_refunds'));
+});
+test('equivalent receiving destinations cannot double-credit; release allocations without reversing original cash',async t=>{
+ const {db,role,rpc,snapshot,seed}=await fixture(t);
+ const a=await seed('Reconciliation court');
+ const source=(await rpc('source',{name:'Bank one',kind:'bank',provider:'NCBA Bank',destination:'123 456'})).id;
+ await assert.rejects(rpc('source',{name:'Bank nickname',kind:'bank',provider:'ncba bank',destination:'123456'}),/already exists/);
+ await assert.rejects(rpc('source',{name:'Incomplete bank',kind:'bank',provider:'NCBA Bank'}),/receiving account/);
+ // A legacy equivalent source could already exist from older code. Simulate without modifying real data.
+ await db.exec('RESET ROLE');const legacy=(await db.query("INSERT INTO public.rk_sources(owner_id,name,kind,provider,destination) VALUES($1,'Old alias','bank','NCBA Bank','123456') RETURNING id",[A])).rows[0].id;
+ await role(A);const item={external_id:'ONE-TX',reference:a.bill.reference,date:'2026-12-05',amount_minor:3000000};
+ const result=await rpc('import',{source_id:source,rows:[item]});assert.equal(result.rows[0].status,'overpayment');assert.equal(result.rows[0].remaining_minor,500000);
+ await assert.rejects(rpc('import',{source_id:legacy,rows:[item]}),/another nickname/);
+ let s=await snapshot();assert.equal(s.receipts.length,1);
+ const allocation=s.allocations.find(x=>x.receipt_id===s.receipts[0].id);
+ await role(B);await assert.rejects(rpc('release_allocation',{id:allocation.id,reason:'Cross-owner attempt'}));
+ await role(A);await rpc('release_allocation',{id:allocation.id,reason:'Incorrect allocation amount'});
+ s=await snapshot();assert.equal(s.receipts.length,1);assert.equal(s.receipts[0].reversed_at,null);assert.equal(s.allocations.length,0);
+ assert.ok(s.audit.some(x=>x.action==='release_allocation'&&x.detail.amount_minor===2500000));
+ await rpc('allocate',{receipt_id:s.receipts[0].id,bill_id:a.bill.id,amount_minor:2000000});
+ assert.equal((await snapshot()).allocations[0].amount_minor,2000000);
+});
+
+test('all production finance tables enforce RLS and internal helpers reject ordinary accounts',async t=>{
+ const {db,role}=await fixture(t);await db.exec('RESET ROLE');
+ const acl=(await db.query("SELECT count(*)::int AS tables,bool_and(c.relrowsecurity) AS rls_all,bool_and(NOT has_table_privilege('anon',c.oid,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')) AS anon_denied,bool_and(NOT has_table_privilege('authenticated',c.oid,'INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')) AS direct_writes_denied FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='public' AND c.relkind='r' AND c.relname LIKE 'rk_%'")).rows[0];
+ assert.equal(acl.tables,15);assert.equal(acl.rls_all,true);assert.equal(acl.anon_denied,true);assert.equal(acl.direct_writes_denied,true);
+ const fn=(await db.query("SELECT bool_and(NOT has_function_privilege('anon',p.oid,'EXECUTE')) AS anon_denied,bool_and(CASE WHEN p.proname LIKE '%_internal' OR p.proname LIKE 'rk_daily_%' OR p.proname='rk_first_rent_due' THEN NOT has_function_privilege('authenticated',p.oid,'EXECUTE') ELSE true END) AS internal_denied FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace WHERE n.nspname='public' AND p.proname LIKE 'rk_%'")).rows[0];
+ assert.deepEqual(fn,{anon_denied:true,internal_denied:true});await role(ADMIN);assert.equal((await db.query('SELECT * FROM public.rk_deposit_refunds')).rows.length,0);
 });

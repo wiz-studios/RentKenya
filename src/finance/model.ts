@@ -16,7 +16,8 @@ export type Allocation={id:string;receipt_id:string;bill_id:string;amount_minor:
 export type Maintenance={id:string;unit_id:string;title:string;details:string;priority:string;status:string;created_at:string;resolved_at:string|null};
 export type Audit={id:string;action:string;target_id:string|null;detail:Record<string,unknown>;created_at:string};
 export type WaterReading={id:string;lease_id:string;period:string;previous_milli:number;current_milli:number;rate_minor:number;amount_minor:number;bill_id:string|null;voided_at:string|null;void_reason:string|null};
-export type Snapshot={properties:Property[];units:Unit[];tenants:Tenant[];leases:Lease[];bills:Bill[];sources:Source[];receipts:Credit[];allocations:Allocation[];maintenance:Maintenance[];audit:Audit[];water_readings?:WaterReading[]};
+export type DepositRefund={id:string;lease_id:string;amount_minor:number;refunded_on:string;method:string;reference:string;notes:string;created_at:string;voided_at:string|null;void_reason:string|null};
+export type Snapshot={properties:Property[];units:Unit[];tenants:Tenant[];leases:Lease[];bills:Bill[];sources:Source[];receipts:Credit[];allocations:Allocation[];maintenance:Maintenance[];audit:Audit[];water_readings?:WaterReading[];deposit_refunds?:DepositRefund[]};
 export type BankRow={external_id:string;date:string;reference:string;amount_minor:number};
 export function today(){
  const parts=new Intl.DateTimeFormat('en-GB',{timeZone:'Africa/Nairobi',year:'numeric',month:'2-digit',day:'2-digit'}).formatToParts();
@@ -48,7 +49,41 @@ export function eligible(s:Snapshot,r:Credit){
  const tenant=linked?billName(s,linked).tenantId:null;
  return s.bills.filter(b=>!b.voided_at&&outstanding(s,b)>0&&(!tenant||billName(s,b).tenantId===tenant));
 }
-export function billStatus(s:Snapshot,b:Bill){return b.voided_at?'Voided':outstanding(s,b)===0?'Paid':paid(s,b.id)>0?'Partial':b.due_date<today()?'Overdue':'Due';}
+export function billStatus(s:Snapshot,b:Bill,asOf=today()){
+ if(b.voided_at)return 'Voided';
+ if(outstanding(s,b)===0)return 'Paid';
+ const partial=paid(s,b.id)>0,late=b.due_date<asOf;
+ return late?(partial?'Partial overdue':'Overdue'):(partial?'Partial':'Due');
+}
+export function depositBalance(s:Snapshot,leaseId:string){
+ const bills=s.bills.filter(b=>b.lease_id===leaseId&&chargeType(b)==='security_deposit'&&!b.voided_at);
+ const billed=bills.reduce((n,b)=>n+b.amount_minor,0),received=bills.reduce((n,b)=>n+paid(s,b.id),0);
+ const refunded=(s.deposit_refunds??[]).filter(r=>r.lease_id===leaseId&&!r.voided_at).reduce((n,r)=>n+r.amount_minor,0);
+ return {billed,received,refunded,held:received-refunded,due:billed-received};
+}
+export function receiptTenantId(s:Snapshot,r:Credit):string|null{
+ const ids=new Set<string>();
+ const links=s.allocations.filter(a=>a.receipt_id===r.id).map(a=>s.bills.find(b=>b.id===a.bill_id));
+ const reference=r.reference?s.bills.find(b=>b.reference===r.reference):undefined;
+ if(reference)links.push(reference);
+ for(const b of links){if(!b)return null;const l=s.leases.find(l=>l.id===b.lease_id);if(!l?.tenant_id)return null;ids.add(l.tenant_id);}
+ return ids.size===1?[...ids][0]:null;
+}
+export function tenantReceiptHistory(s:Snapshot,tenant:string){
+ return s.receipts.filter(r=>receiptTenantId(s,r)===tenant).map(r=>{
+  const historical=s.allocations.filter(a=>a.receipt_id===r.id).reduce((n,a)=>n+a.amount_minor,0);
+  return {...r,source_name:s.sources.find(x=>x.id===r.source_id)?.name||'Unknown method',allocated_minor:r.reversed_at?0:historical,historical_allocated_minor:historical,unallocated_minor:remaining(s,r),status:r.reversed_at?'Reversed':historical===r.amount_minor?'Allocated':historical>0?'Partially allocated':'Unallocated'};
+ }).sort((a,b)=>b.booked_date.localeCompare(a.booked_date)||a.id.localeCompare(b.id));
+}
+const csvCell=(v:unknown)=>'"'+String(v??'').replace(/^(\s*[=+\-@]|[\t\r\n])/,m=>"'"+m).replace(/"/g,'""')+'"';
+const csvMoney=(n:number)=>(n/100).toFixed(2);
+export function tenantReceiptCSV(s:Snapshot,tenant:string){
+ return [['payment_date','source','transaction_id','bill_reference','received_kes','active_allocation_kes','remaining_credit_kes','historical_allocation_kes','status','reversed_at','reversal_reason'],...tenantReceiptHistory(s,tenant).map(r=>[r.booked_date,r.source_name,r.external_id,r.reference,csvMoney(r.amount_minor),csvMoney(r.allocated_minor),csvMoney(r.unallocated_minor),csvMoney(r.historical_allocated_minor),r.status,r.reversed_at,r.reversal_reason])].map(row=>row.map(csvCell).join(',')).join('\r\n');
+}
+export function tenantRefundHistory(s:Snapshot,tenant:string){return (s.deposit_refunds??[]).filter(r=>s.leases.some(l=>l.id===r.lease_id&&l.tenant_id===tenant));}
+export function tenantRefundCSV(s:Snapshot,tenant:string){
+ return [['refund_date','unit','method','reference','refunded_kes','status','notes','void_reason'],...tenantRefundHistory(s,tenant).map(r=>[r.refunded_on,unitLabel(s,s.leases.find(l=>l.id===r.lease_id)?.unit_id??''),r.method,r.reference,csvMoney(r.amount_minor),r.voided_at?'Voided':'Recorded',r.notes,r.void_reason])].map(row=>row.map(csvCell).join(',')).join('\r\n');
+}
 function csvRows(input:string){
  if(input.length>100000)throw Error('CSV must be below 100 kB.');
  const rows:string[][]=[];let row:string[]=[],cell='',quoted=false,closed=false;
@@ -79,7 +114,7 @@ export function parseBankCsv(text:string):BankRow[]{
   }catch(e){throw Error('Row '+(i+2)+': '+(e instanceof Error?e.message:'Invalid row'));}
  });
 }
-export type Preview={row:BankRow;status:'Matched'|'Partial'|'Unallocated'|'Duplicate'|'Conflict';allocated:number;billId:string|null};
+export type Preview={row:BankRow;status:'Matched'|'Partial'|'Overpayment'|'Unallocated'|'Duplicate'|'Conflict';allocated:number;billId:string|null};
 export function preview(s:Snapshot,source:string,rows:BankRow[]):Preview[]{
  const previous=new Map(s.receipts.filter(r=>r.source_id===source).map(r=>[r.external_id,{date:r.booked_date,reference:r.reference,amount_minor:r.amount_minor}]));
  const conflict=new Set<string>(),batch=new Map<string,BankRow>();
@@ -95,12 +130,12 @@ export function preview(s:Snapshot,source:string,rows:BankRow[]):Preview[]{
   const before=bill?left.get(bill.id)||0:0;
   const allocated=Math.min(before,row.amount_minor);
   if(bill)left.set(bill.id,before-allocated);
-  return {row,status:allocated===0?'Unallocated':allocated===before&&allocated===row.amount_minor?'Matched':'Partial',allocated,billId:bill?.id??null};
+  return {row,status:!bill?'Unallocated':row.amount_minor>before?'Overpayment':allocated===before?'Matched':'Partial',allocated,billId:bill?.id??null};
  });
 }
 export function statement(s:Snapshot,tenant:string){
  const bills=s.bills.filter(b=>billName(s,b).tenantId===tenant);
- const cell=(v:unknown)=>'"'+String(v??'').replace(/^[=+\-@\t\r\n]/,m=>"'"+m).replace(/"/g,'""')+'"';
+ const cell=csvCell;
  const dec=(v:number)=>(v/100).toFixed(2);
  return [['billing_month','unit','bill_reference','charge_type','description','due_date','billed_kes','allocated_kes','balance_kes','status'],...bills.map(b=>[b.period.slice(0,7),billName(s,b).unit,b.reference,chargeLabel(b),b.charge_description||'',b.due_date,dec(b.amount_minor),dec(paid(s,b.id)),dec(outstanding(s,b)),billStatus(s,b)])].map(row=>row.map(cell).join(',')).join('\r\n');
 }
