@@ -47,3 +47,6 @@ Landlords can add independent bank, M-Pesa Paybill/Till, mobile money, cash or o
 ## Next.js architecture and release checks
 
 The App Router hosts the same client workspace at `/`, `/admin`, and the existing Supabase email callback `/finance/index.html`. Database migration and authentication storage key are unchanged. The public Supabase URL/publishable key are the only allowed client configuration; never use a service-role key in public variables. The Next.js proxy generates a per-request CSP nonce. Vercel uses the Next.js framework preset and existing project URLs. Use the committed lockfile and run typecheck, build, seven SQL integration tests and the browser flow before promoting. The new build intentionally rejects publicly prefixed privileged environment variables.
+
+### Bulk unit builder
+Select a property and choose **Add multiple units**. Generate a numbered sequence (prefix, start, count, padding), or paste up to 100 custom names. Preview, adjust individual rent/condition, resolve duplicates, then commit the full batch. Existing units and leases remain unchanged. SQL migration `20261231202500_rentkenya_bulk_units.sql` adds a landlord-scoped, atomic RPC with duplicate checks, the same owner lock as individual writes and an audit event. Install it before deploying the new frontend.

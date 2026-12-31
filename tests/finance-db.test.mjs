@@ -14,7 +14,7 @@ async function fixture(t){
  GRANT USAGE ON SCHEMA public,auth TO anon,authenticated;
  GRANT EXECUTE ON FUNCTION auth.uid() TO anon,authenticated;
  INSERT INTO auth.users VALUES ('${A}','a@example.invalid',now()),('${B}','b@example.invalid',now()),('${ADMIN}','admin@example.invalid',now()),('${PENDING}','pending@example.invalid',now());`);
- await db.exec(migration);await db.exec(platform);
+ await db.exec(migration);await db.exec(platform);await db.exec(await readFile(new URL('../supabase/migrations/20261231202500_rentkenya_bulk_units.sql',import.meta.url),'utf8'));
  await db.exec(`INSERT INTO public.rk_landlord_accounts(owner_id,status) VALUES ('${A}','approved'),('${B}','approved'); INSERT INTO public.rk_platform_admins(user_id) VALUES('${ADMIN}');`);
  const role=async (id,which='authenticated')=>{await db.exec('RESET ROLE');await db.query("SELECT set_config('request.jwt.claim.sub',$1,false)",[id]);await db.exec('SET ROLE '+which);};
  const rpc=async(action,payload)=> (await db.query('SELECT public.rk_mutate($1,$2::jsonb) r',[action,JSON.stringify(payload)])).rows[0].r;
@@ -161,4 +161,29 @@ test('independent payment methods, private destinations, archive and duplicate r
  await assert.rejects(rpc('source_active',{id:source,active:false}));
  await assert.rejects(rpc('source',{id:source,name:'Steal',kind:'mpesa_paybill',provider:'Safaricom',destination:'123456'}));
  await role(ADMIN);const admin=(await db.query('SELECT public.rk_admin_snapshot() r')).rows[0].r;assert.equal(JSON.stringify(admin).includes('123456'),false);
+});
+
+test('bulk unit creation is all-or-nothing, duplicate-safe and landlord-scoped',async t=>{
+ const {db,role,rpc,snapshot,seed}=await fixture(t);
+ const a=await seed('First property');
+ const batch=(property,units)=>db.query('SELECT public.rk_units_bulk($1,$2::jsonb) r',[property,JSON.stringify(units)]).then(r=>r.rows[0].r);
+ const u=(label,rent=1000000,condition='available')=>({label,asking_rent_minor:rent,condition});
+ await assert.rejects(batch(a.property,[u('A101'),u(' a1 ')]),/already exist/);
+ assert.equal((await snapshot()).units.length,1);
+ await assert.rejects(batch(a.property,[u('A101'),u('a101')]),/Duplicate/);
+ await assert.rejects(batch(a.property,[u('A101'),u('A102',-10)]),/Invalid/);
+ await assert.rejects(batch(a.property,Array.from({length:101},(_,i)=>u('X'+i))),/100 units/);
+ assert.equal((await snapshot()).units.length,1);
+ const rows=[u('A101'),u('A102',1500000),u('A103',0,'maintenance')];
+ assert.deepEqual(await batch(a.property,rows),{created:3});
+ const after=await snapshot();assert.equal(after.units.length,4);assert.equal(after.units.find(x=>x.label==='A102').asking_rent_minor,1500000);
+ assert.equal(after.units.find(x=>x.label==='A103').condition,'maintenance');
+ assert.equal(after.audit.filter(x=>x.action==='units_bulk').length,1);
+ await assert.rejects(batch(a.property,rows),/already exist/);
+ await role(B);await assert.rejects(batch(a.property,[u('B101')]),/Property unavailable/);
+ const b=(await rpc('property',{name:'Second owner property'})).id;await batch(b,[u('A101')]);
+ await role(PENDING);await assert.rejects(batch(a.property,[u('C101')]),/Approved landlord/);
+ await role(ADMIN);await assert.rejects(batch(a.property,[u('C101')]),/Approved landlord/);
+ await role('', 'anon');await assert.rejects(batch(a.property,[u('C101')]));
+ await role(A);assert.equal((await snapshot()).units.length,4);
 });

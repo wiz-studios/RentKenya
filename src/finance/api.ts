@@ -18,7 +18,7 @@ export async function loadSnapshot():Promise<Snapshot>{
 }
 export async function mutate(action:string,payload:Record<string,unknown>){
  if(!financeClient)throw Error('Finance database configuration is missing.');
- const {data,error}=await financeClient.rpc('rk_mutate',{p_action:action,p_payload:payload});
+ const {data,error}=action==='units_bulk'?await financeClient.rpc('rk_units_bulk',{p_property:payload.property_id,p_units:payload.units}):await financeClient.rpc('rk_mutate',{p_action:action,p_payload:payload});
  if(error)throw Error(error.message);
  return data as Record<string,unknown>;
 }

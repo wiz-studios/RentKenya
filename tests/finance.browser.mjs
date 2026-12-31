@@ -20,6 +20,7 @@ test('landlord UI persists properties, units, tenant leases, bills, incoming cre
  INSERT INTO auth.users VALUES ('${owner}','owner@example.invalid',now()),('${second}','second@example.invalid',now()),('${admin}','admin@example.invalid',now());`);
  await db.exec(await readFile('supabase/migrations/20261231192000_rentkenya_finance.sql','utf8'));
  await db.exec(await readFile('supabase/migrations/20261231195000_rentkenya_platform.sql','utf8'));
+ await db.exec(await readFile('supabase/migrations/20261231202500_rentkenya_bulk_units.sql','utf8'));
  await db.exec(`INSERT INTO public.rk_landlord_accounts(owner_id,status) VALUES ('${owner}','approved'); INSERT INTO public.rk_platform_admins(user_id) VALUES ('${admin}');`);
  const portProbe=createServer();await new Promise(done=>portProbe.listen(0,'127.0.0.1',done));const port=portProbe.address().port;await new Promise(done=>portProbe.close(done));
  const origin='http://127.0.0.1:'+port;
@@ -59,7 +60,7 @@ test('landlord UI persists properties, units, tenant leases, bills, incoming cre
      const run=async()=>{
       try{
        await db.exec('RESET ROLE');await db.query("SELECT set_config('request.jwt.claim.sub',$1,false)",[id]);await db.exec('SET ROLE authenticated');
-       const r=action==='rk_mutate'?await db.query('SELECT public.rk_mutate($1,$2::jsonb) AS r',[data.p_action,JSON.stringify(data.p_payload)]):action==='rk_admin_status'?await db.query('SELECT public.rk_admin_status($1,$2,$3) AS r',[data.p_owner,data.p_status,data.p_reason]):['rk_snapshot','rk_account','rk_admin_snapshot'].includes(action)?await db.query('SELECT public.'+action+'() AS r'):(()=>{throw Error('Unexpected RPC')})();
+       const r=action==='rk_units_bulk'?await db.query('SELECT public.rk_units_bulk($1,$2::jsonb) AS r',[data.p_property,JSON.stringify(data.p_units)]):action==='rk_mutate'?await db.query('SELECT public.rk_mutate($1,$2::jsonb) AS r',[data.p_action,JSON.stringify(data.p_payload)]):action==='rk_admin_status'?await db.query('SELECT public.rk_admin_status($1,$2,$3) AS r',[data.p_owner,data.p_status,data.p_reason]):['rk_snapshot','rk_account','rk_admin_snapshot'].includes(action)?await db.query('SELECT public.'+action+'() AS r'):(()=>{throw Error('Unexpected RPC')})();
        return reply(r.rows[0].r);
       }catch(e){return reply({message:e.message,code:e.code},400);}
      };
@@ -85,8 +86,19 @@ test('landlord UI persists properties, units, tenant leases, bills, incoming cre
  await page.getByLabel('Town / county').fill('Test Town');
  await page.getByRole('button',{name:'Add property',exact:true}).click();await status('Property saved.');
  await page.getByRole('heading',{name:'Units · Test Court'}).waitFor();
- await page.getByLabel('Unit number / name').fill('U01');await page.getByLabel('Asking rent (KES)').fill('25000');
+ await page.getByRole('button',{name:'Add single unit',exact:true}).click();await page.getByLabel('Unit number / name').fill('U01');await page.getByLabel('Asking rent (KES)').fill('25000');
  await page.getByRole('button',{name:'Add unit',exact:true}).click();await status('Unit saved.');
+ await page.getByRole('button',{name:'Add multiple units',exact:true}).click();
+ await page.getByLabel('Prefix (optional)').fill('A-');await page.getByLabel('Number of units').fill('3');await page.getByLabel('Number padding').selectOption('3');await page.getByLabel('Default asking rent (KES)').fill('15000');
+ await page.getByRole('button',{name:'Generate preview'}).click();
+ assert.equal(await page.getByLabel('Unit name 1',{exact:true}).inputValue(),'A-001');
+ await page.getByLabel('Unit rent 2',{exact:true}).fill('17000');
+ await page.getByRole('button',{name:'Add 3 units',exact:true}).click();await status('3 units added successfully.');
+ await page.getByText('A-002',{exact:true}).waitFor();assert.match(await page.locator('tr').filter({hasText:'A-002'}).innerText(),/17,000.00/);
+ await page.getByRole('button',{name:'Paste unit names'}).click();await page.getByLabel('Unit names, one per line').fill('U01\nCustom Studio');
+ await page.getByRole('button',{name:'Generate preview'}).click();await page.getByText('Already exists at this property').waitFor();assert.equal(await page.getByRole('button',{name:'Add 2 units'}).isEnabled(),false);
+ await page.getByLabel('Unit name 1',{exact:true}).fill('Ground 01');await page.getByRole('button',{name:'Add 2 units'}).click();await status('2 units added successfully.');
+ await page.getByText('Custom Studio',{exact:true}).waitFor();
  await page.getByRole('button',{name:'Edit',exact:true}).click();await page.getByLabel('Property name').fill('Updated Court');await page.getByRole('button',{name:'Save changes'}).click();
  await page.getByRole('heading',{name:'Units · Updated Court'}).waitFor();
  if(process.env.RENT_SCREENSHOTS)await page.screenshot({path:'../live-property-local.png',fullPage:true});
