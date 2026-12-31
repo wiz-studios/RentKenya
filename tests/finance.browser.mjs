@@ -2,14 +2,14 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {createServer} from 'node:http';
 import {readFile} from 'node:fs/promises';
-import {resolve,join,extname} from 'node:path';
+import {resolve} from 'node:path';
+import {spawn} from 'node:child_process';
 import {PGlite} from '@electric-sql/pglite';
 import {chromium} from 'playwright';
 const owner='11111111-1111-4111-8111-111111111111';
 const second='22222222-2222-4222-8222-222222222222';
 const admin='33333333-3333-4333-8333-333333333333';
 const host='https://epatonritlvwlgsmacin.supabase.co';
-const root=resolve('dist');
 function identity(id,email){return {id,aud:'authenticated',role:'authenticated',email,created_at:'2026-12-01T00:00:00Z',app_metadata:{provider:'email',providers:['email']},user_metadata:{}};}
 function session(user){const b=x=>Buffer.from(JSON.stringify(x)).toString('base64url');return {access_token:b({alg:'HS256',typ:'JWT'})+'.'+b({sub:user.id,role:'authenticated',aud:'authenticated',exp:Math.floor(Date.now()/1000)+3600})+'.test',refresh_token:'local-test-refresh',expires_in:3600,expires_at:Math.floor(Date.now()/1000)+3600,token_type:'bearer',user};}
 test('landlord UI persists properties, units, tenant leases, bills, incoming credits and maintenance through the real PostgreSQL RPC', {timeout:120000},async t=>{
@@ -21,13 +21,11 @@ test('landlord UI persists properties, units, tenant leases, bills, incoming cre
  await db.exec(await readFile('supabase/migrations/20261231192000_rentkenya_finance.sql','utf8'));
  await db.exec(await readFile('supabase/migrations/20261231195000_rentkenya_platform.sql','utf8'));
  await db.exec(`INSERT INTO public.rk_landlord_accounts(owner_id,status) VALUES ('${owner}','approved'); INSERT INTO public.rk_platform_admins(user_id) VALUES ('${admin}');`);
- const server=createServer(async(req,res)=>{
-  const u=new URL(req.url,'http://localhost');const pathname=['/','/admin'].includes(u.pathname)?'index.html':u.pathname.slice(1);
-  const path=resolve(join(root,pathname));if(!path.startsWith(root+'/')){res.writeHead(404).end();return;}
-  try{const bytes=await readFile(path);res.writeHead(200,{'content-type':{'.html':'text/html','.js':'text/javascript','.css':'text/css'}[extname(path)]||'application/octet-stream'}).end(bytes);}catch{res.writeHead(404).end();}
- });
- await new Promise(done=>server.listen(0,'127.0.0.1',done));t.after(()=>new Promise(done=>{server.close(done);server.closeAllConnections();}));
- const origin='http://127.0.0.1:'+server.address().port;
+ const portProbe=createServer();await new Promise(done=>portProbe.listen(0,'127.0.0.1',done));const port=portProbe.address().port;await new Promise(done=>portProbe.close(done));
+ const origin='http://127.0.0.1:'+port;
+ const server=spawn(process.execPath,[resolve('node_modules/next/dist/bin/next'),'start','--hostname','127.0.0.1','--port',String(port)],{stdio:['ignore','pipe','pipe'],env:{...process.env,NEXT_TELEMETRY_DISABLED:'1'}});
+ let serverOutput='';server.stdout.on('data',d=>serverOutput+=d);server.stderr.on('data',d=>serverOutput+=d);t.after(()=>{server.kill();});
+ let ready=false;for(let i=0;i<120;i++){try{const response=await fetch(origin);if(response.ok){const csp=response.headers.get('content-security-policy')||'';assert.match(csp,/nonce-/);assert.match(csp,/strict-dynamic/);ready=true;break;}}catch(e){if(e instanceof assert.AssertionError)throw e;}if(server.exitCode!==null)throw Error(serverOutput);await new Promise(r=>setTimeout(r,250));}assert.ok(ready,serverOutput);
  const browser=await chromium.launch({executablePath:process.env.RENT_BROWSER_EXECUTABLE||undefined});t.after(()=>browser.close());
  let serial=Promise.resolve();
  async function setupPage(id,email,width=1440,expected='Overview'){
@@ -61,7 +59,7 @@ test('landlord UI persists properties, units, tenant leases, bills, incoming cre
    return reply({message:'Unrecognized test endpoint'},404);
   });
   const page=await context.newPage();page.setDefaultTimeout(12000);
-  await page.goto(origin);
+  await page.goto(origin+(id===admin?'/admin':''));
   await page.getByLabel('Email address').fill(email);
   await page.getByLabel('Password',{exact:true}).fill('SyntheticPasswordOnly!123');
   await page.getByRole('button',{name:'Sign in',exact:true}).click();

@@ -1,3 +1,4 @@
+'use client';
 import {useEffect,useRef,useState} from 'react';
 import type {FormEvent,ReactNode} from 'react';
 import type {Session} from '@supabase/supabase-js-finance';
@@ -7,8 +8,7 @@ import {paymentKinds,today,activeLease,unitLabel,billName,paid,outstanding,remai
 import type {Snapshot,Property,Unit,Tenant,Bill,BankRow,Credit,Source} from './model';
 import type {Account} from './api';
 import AdminApp from './AdminApp';
-import '../rent-ops/workspace.css';
-import './finance.css';
+
 
 type Page='overview'|'properties'|'tenants'|'billing'|'payments'|'maintenance'|'statements'|'audit';
 const pages=[{id:'overview',label:'Overview',icon:LayoutDashboard},{id:'properties',label:'Properties & units',icon:Building2},{id:'tenants',label:'Tenants & leases',icon:Users},{id:'billing',label:'Rent bills',icon:FileText},{id:'payments',label:'Reconciliation',icon:Landmark},{id:'maintenance',label:'Maintenance',icon:Wrench},{id:'statements',label:'Statements',icon:Home},{id:'audit',label:'Credits & audit',icon:History}] as const;
@@ -46,7 +46,7 @@ function Auth({initialRecovery=false,onRecovered}:{initialRecovery?:boolean;onRe
    else {const {error}=await financeClient.auth.updateUser({password:str(f.password)});if(error)throw error;onRecovered?.();}
   }catch(e){setError(errorText(e));}finally{setBusy(false);}
  }
- return <main className="finance-login"><section className="finance-login-art"><div className="rk-brand"><div className="rk-mark"><Building2 size={28}/></div><div><strong>Rent<span>Kenya</span></strong><small>PROPERTY MANAGEMENT</small></div></div><div><div className="rk-kicker" style={{color:'#c6eb9b'}}>YOUR PROPERTY PORTFOLIO</div><h1>Every property. Every tenant. Every shilling.</h1><p>Manage units, leases, rent bills, payment reconciliation and maintenance in one private landlord workspace.</p><div className="login-feature"><ShieldCheck size={20}/> Authenticated owner access · KES billing · No bank payment initiation</div></div><small>RentKenya / Landlord management</small></section><section className="finance-login-form"><div className="finance-auth-card"><h2>{mode==='signup'?'Create your landlord account':mode==='reset'?'Reset your password':mode==='recover'?'Choose a new password':'Welcome back'}</h2><p>{mode==='signup'?'Verify your email and request landlord access. You can create properties once your account is approved.':mode==='signin'?'Sign in to your RentKenya account.':'Use the email associated with your RentKenya account.'}</p>{message&&<div role="status" className="rk-message rk-success">{message}</div>}{error&&<div role="alert" className="rk-message rk-error">{error}</div>}{!financeClient&&<div className="rk-message rk-error">Database setup is required. No financial records are available.</div>}<form onSubmit={submit} className="finance-form">
+ return <main className="finance-login"><section className="finance-login-art"><div className="rk-brand"><div className="rk-mark"><Building2 size={28}/></div><div><strong>Rent<span>Kenya</span></strong><small>PROPERTY MANAGEMENT</small></div></div><div><div className="rk-kicker" style={{color:'#c6eb9b'}}>YOUR PROPERTY PORTFOLIO</div><h1>Every property. Every tenant. Every shilling.</h1><p>Manage units, leases, rent bills, payment reconciliation and maintenance in one private landlord workspace.</p><div className="login-feature"><ShieldCheck size={20}/> Authenticated owner access · KES billing · No bank payment initiation</div></div><small>RentKenya / Landlord management</small></section><section className="finance-login-form"><div className="finance-auth-card"><h2>{mode==='signup'?'Create your RentKenya account':mode==='reset'?'Reset your password':mode==='recover'?'Choose a new password':'Welcome back'}</h2><p>{mode==='signup'?'Verify your email. Landlord access requires approval; platform administrator access is assigned securely.':mode==='signin'?'Sign in to your RentKenya account.':'Use the email associated with your RentKenya account.'}</p>{message&&<div role="status" className="rk-message rk-success">{message}</div>}{error&&<div role="alert" className="rk-message rk-error">{error}</div>}{!financeClient&&<div className="rk-message rk-error">Database setup is required. No financial records are available.</div>}<form onSubmit={submit} className="finance-form">
  {mode!=='recover'&&<Input label="Email address" name="email" type="email" required maxLength={254}/>}
  {mode!=='reset'&&<label>Password<input name="password" type="password" required minLength={mode==='signin'?1:10} autoComplete={mode==='signin'?'current-password':'new-password'}/></label>}
  <Submit busy={busy} disabled={!financeClient}>{mode==='signin'?'Sign in':mode==='signup'?'Create account':mode==='reset'?'Send reset link':'Update password'}</Submit>

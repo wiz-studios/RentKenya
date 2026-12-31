@@ -30,3 +30,7 @@ dist-ssr
 .vercel
 
 dist-demo/
+
+.next/
+next-env.d.ts
+*.tsbuildinfo
