@@ -39,6 +39,7 @@ export default function SignIn() {
         <h2 className="mt-6 text-center text-3xl font-extrabold text-gray-900">
           Sign in to RentKenya
         </h2>
+        <p className="mt-3 text-center text-sm"><a href="/demo/index.html" className="font-semibold text-indigo-600 hover:text-indigo-500">Explore the rent reconciliation sandbox ↗</a></p>
         <p className="mt-2 text-center text-sm text-gray-600">
           Don't have an account?{' '}
           <a href="/signup" className="font-medium text-indigo-600 hover:text-indigo-500">

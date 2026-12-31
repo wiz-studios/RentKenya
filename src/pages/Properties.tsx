@@ -10,13 +10,13 @@ const UTILITIES = ['Electricity', 'Water', 'Internet', 'Gas', 'Garbage'];
 const ADDITIONAL_FEES = ['Service Charge', 'Parking Fee', 'Pet Deposit'];
 
 export default function Properties() {
-  const { user, profile } = useAuth();
+  const { user } = useAuth();
   const [properties, setProperties] = useState<Property[]>([]);
   const [loading, setLoading] = useState(true);
   const [showAddForm, setShowAddForm] = useState(false);
   const [formData, setFormData] = useState({
     name: '',
-    property_type: 'apartment' as const,
+    property_type: 'apartment' as Property['property_type'],
     address: '',
     county: '',
     city: '',
@@ -101,7 +101,7 @@ export default function Properties() {
         const uniqueId = Math.random().toString(36).substring(2);
         const filePath = `${propertyId}/${Date.now()}-${uniqueId}.${fileExt}`;
         
-        const { error: uploadError, data } = await supabase.storage
+        const { error: uploadError } = await supabase.storage
           .from('property-images')
           .upload(filePath, image.file, {
             upsert: false

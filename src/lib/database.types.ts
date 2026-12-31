@@ -53,6 +53,8 @@ export type Database = {
           city: string
           amenities: string[]
           monthly_rent: number
+          total_units: number
+          available_units: number
           security_deposit: number
           available_from: string | null
           minimum_lease_months: number
@@ -72,6 +74,8 @@ export type Database = {
           city: string
           amenities?: string[]
           monthly_rent: number
+          total_units?: number
+          available_units?: number
           security_deposit: number
           available_from?: string | null
           minimum_lease_months?: number
@@ -91,6 +95,8 @@ export type Database = {
           city?: string
           amenities?: string[]
           monthly_rent?: number
+          total_units?: number
+          available_units?: number
           security_deposit?: number
           available_from?: string | null
           minimum_lease_months?: number

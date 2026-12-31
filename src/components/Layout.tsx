@@ -1,4 +1,3 @@
-import React from 'react';
 import { Outlet } from 'react-router-dom';
 import { Building2, Users, FileText, Home } from 'lucide-react';
 import { Link, useLocation } from 'react-router-dom';
@@ -44,6 +43,7 @@ export default function Layout() {
                 })}
               </div>
             </div>
+            <a href="/demo/index.html" className="self-center text-sm font-semibold text-indigo-600 hover:underline">Finance sandbox ↗</a>
           </div>
         </div>
       </nav>

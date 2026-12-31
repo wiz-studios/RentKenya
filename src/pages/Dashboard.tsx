@@ -1,4 +1,3 @@
-import React from 'react';
 import { Users, Building2, FileText, AlertCircle } from 'lucide-react';
 
 const stats = [

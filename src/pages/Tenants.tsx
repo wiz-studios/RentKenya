@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Building2, Search, Clock, Calendar, Wallet, FileText, PenTool as Tool, CreditCard, CheckCircle, AlertCircle, XCircle, Upload } from 'lucide-react';
+import { Building2, Search, Clock, Calendar, Wallet, FileText, PenTool as Tool, CreditCard, CheckCircle, AlertCircle, Upload } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { supabase } from '../lib/supabase';
 import type { Database } from '../lib/database.types';
@@ -120,6 +120,7 @@ export default function Tenants() {
 
   return (
     <div>
+      {error && <p role="alert" className="mb-4 p-3 rounded bg-red-50 text-red-700">{error}</p>}
       <div className="sm:flex sm:items-center">
         <div className="sm:flex-auto">
           <h1 className="text-2xl font-semibold text-gray-900">Tenant Dashboard</h1>
@@ -355,17 +356,14 @@ export default function Tenants() {
                 <div className="sm:flex-auto">
                   <h3 className="text-lg font-medium leading-6 text-gray-900">Payment History</h3>
                   <p className="mt-2 text-sm text-gray-500">
-                    View your payment history and upcoming payments.
+                    Illustrative payment history only. No actual bank payments have been connected.
                   </p>
                 </div>
                 <div className="mt-4 sm:mt-0 sm:ml-16 sm:flex-none">
-                  <button
-                    type="button"
-                    className="inline-flex items-center justify-center rounded-md border border-transparent bg-indigo-600 px-4 py-2 text-sm font-medium text-white shadow-sm hover:bg-indigo-700 focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:ring-offset-2 sm:w-auto"
-                  >
+                  <a href="/demo/index.html" className="inline-flex items-center justify-center rounded-md bg-indigo-600 px-4 py-2 text-sm font-medium text-white hover:bg-indigo-700">
                     <CreditCard className="h-4 w-4 mr-2" />
-                    Make Payment
-                  </button>
+                    Explore finance sandbox
+                  </a>
                 </div>
               </div>
               <div className="mt-6">
@@ -434,7 +432,7 @@ export default function Tenants() {
                 <div className="sm:flex-auto">
                   <h3 className="text-lg font-medium leading-6 text-gray-900">Maintenance Requests</h3>
                   <p className="mt-2 text-sm text-gray-500">
-                    Submit and track maintenance requests for your rental unit.
+                    Sample maintenance workflow only. Changes on this screen are not saved to the landlord’s system.
                   </p>
                 </div>
               </div>

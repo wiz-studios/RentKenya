@@ -11,7 +11,7 @@ type PropertyImage = Database['public']['Tables']['property_images']['Row'];
 export default function PropertyDetails() {
   const { id } = useParams();
   const navigate = useNavigate();
-  const { user, profile } = useAuth();
+  const { user } = useAuth();
   const [property, setProperty] = useState<Property | null>(null);
   const [images, setImages] = useState<PropertyImage[]>([]);
   const [loading, setLoading] = useState(true);
