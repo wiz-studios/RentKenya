@@ -57,7 +57,7 @@ The charge ledger migration `20261231203500_rentkenya_charge_ledger.sql` preserv
 ### Automatic tenant charges
 
 - In **Properties & units**, set the fixed monthly waste fee per tenancy and metered water rate in KES/m³. Zero disables the respective charge. Fee changes apply from the current month, never rewriting previously issued bills.
-- In **Tenants & leases**, the refundable deposit defaults to the agreed monthly rent and can be edited or set to zero. Creating the lease issues a separate deposit bill due on move-in, with its own reference.
+- In **Tenants & leases**, the mandatory refundable deposit defaults to the agreed monthly rent and can be edited to another positive amount. Creating the lease atomically issues the first rent (full or prorated according to the selected policy) and deposit as separate unpaid bills, each due on move-in and with its own reference. Later monthly generation skips the already-issued first rent. Payments must be recorded from confirmed receipts.
 - The hosted `20270101010100_rentkenya_waste_cron.sql` migration schedules daily checks at 00:05 EAT; the database issues a fixed waste bill once for each active lease/month and skips deliberately waived (voided) bills. New lease creation also checks the current month. The manual monthly billing button also fills missing waste fees without reinstating deliberately voided charges.
 - In **Rent bills → Metered water billing**, record the monthly current and previous water meter readings (m³, up to three decimals). Prior readings carry forward automatically. The database calculates and locks the charge rate; zero usage records a reading without issuing a bill. Only the latest unpaid reading can be voided. This does not collect or transfer payments.
 
