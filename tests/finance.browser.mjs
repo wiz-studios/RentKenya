@@ -100,11 +100,20 @@ test('landlord UI persists properties, units, tenant leases, bills, incoming cre
  await page.getByRole('button',{name:'Generate preview'}).click();await page.getByText('Already exists at this property').waitFor();assert.equal(await page.getByRole('button',{name:'Add 2 units'}).isEnabled(),false);
  await page.getByLabel('Unit name 1',{exact:true}).fill('Ground 01');await page.getByRole('button',{name:'Add 2 units'}).click();await status('2 units added successfully.');
  await page.getByText('Custom Studio',{exact:true}).waitFor();
+ // Reproduce the production report: lexical sorting incorrectly puts A10 before A2.
+ await page.getByRole('button',{name:'Paste unit names'}).click();
+ await page.getByLabel('Unit names, one per line').fill('A10\nA2\nA1');
+ await page.getByRole('button',{name:'Generate preview'}).click();
+ await page.getByRole('button',{name:'Add 3 units',exact:true}).click();await status('3 units added successfully.');
+ const naturalLabels=async()=>((await page.locator('tbody tr td:first-child strong').allTextContents()).filter(label=>/^A(?:1|2|10)$/.test(label)));
+ assert.deepEqual(await naturalLabels(),['A1','A2','A10']);
  await page.getByRole('button',{name:'Edit',exact:true}).click();await page.getByLabel('Property name').fill('Updated Court');await page.getByRole('button',{name:'Save changes'}).click();
  await page.getByRole('heading',{name:'Units · Updated Court'}).waitFor();
  if(process.env.RENT_SCREENSHOTS)await page.screenshot({path:'../live-property-local.png',fullPage:true});
  await nav('Tenants & leases');await page.getByLabel('Tenant name').fill('Test Resident');await page.getByRole('button',{name:'Add tenant'}).click();await status('Tenant saved.');
  await page.getByLabel('Start date').fill('2026-12-01');
+ const leaseUnitLabels=(await page.locator('select[name="unit_id"] option').allTextContents()).filter(label=>/\/ A(?:1|2|10) ·/.test(label)).map(label=>label.match(/\/ (A(?:1|2|10)) ·/)[1]);
+ assert.deepEqual(leaseUnitLabels,['A1','A2','A10']);
  await page.locator('select[name="tenant_id"]').selectOption({label:'Test Resident'});
  await page.locator('select[name="unit_id"]').selectOption({index:1});
  const chosenUnit=await page.locator('select[name="unit_id"]').inputValue();
@@ -131,7 +140,10 @@ test('landlord UI persists properties, units, tenant leases, bills, incoming cre
  await page.getByRole('button',{name:'Record confirmed payment'}).click();await status('Payment outcome: matched');
 
  await nav('Rent bills');assert.match(await page.locator('tbody').innerText(),/10,000.00/);assert.match(await page.locator('.charge-summary').innerText(),/25,000.00 received/);
- await nav('Maintenance');await page.locator('select[name="unit_id"]').selectOption({index:1});await page.getByLabel('Issue',{exact:true}).fill('Test fixture repair');await page.getByRole('button',{name:'Add maintenance request'}).click();await status('Maintenance request recorded.');
+ await nav('Maintenance');
+ const maintenanceUnitLabels=(await page.locator('select[name="unit_id"] option').allTextContents()).filter(label=>/\/ A(?:1|2|10)$/.test(label)).map(label=>label.split(' / ').at(-1));
+ assert.deepEqual(maintenanceUnitLabels,['A1','A2','A10']);
+ await page.locator('select[name="unit_id"]').selectOption({index:1});await page.getByLabel('Issue',{exact:true}).fill('Test fixture repair');await page.getByRole('button',{name:'Add maintenance request'}).click();await status('Maintenance request recorded.');
  await page.getByLabel('Status for Test fixture repair').selectOption('resolved');await status('Maintenance status updated.');
  await page.goto(origin+'/finance/index.html');await page.getByRole('heading',{name:'Overview',exact:true}).waitFor();await nav('Properties & units');await page.getByRole('heading',{name:'Units · Updated Court'}).waitFor();
  const other=await setupPage(second,'second@example.invalid',390,'Landlord approval pending');

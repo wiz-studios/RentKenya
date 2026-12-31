@@ -14,7 +14,10 @@ export async function loadSnapshot():Promise<Snapshot>{
  if(!financeClient)throw Error('Finance database configuration is missing.');
  const {data,error}=await financeClient.rpc('rk_snapshot');
  if(error)throw Error(error.code==='PGRST202'?'RentKenya Finance database migration must be installed before use.':error.message);
- return data as Snapshot;
+ const snapshot=data as Snapshot;
+ // Unit labels are human identifiers: A2 must precede A10, including in lease and maintenance selectors.
+ const labelOrder=new Intl.Collator('en-KE',{numeric:true,sensitivity:'base'});
+ return {...snapshot,units:[...snapshot.units].sort((a,b)=>labelOrder.compare(a.label,b.label)||a.label.localeCompare(b.label,'en-KE')||a.id.localeCompare(b.id))};
 }
 export async function mutate(action:string,payload:Record<string,unknown>){
  if(!financeClient)throw Error('Finance database configuration is missing.');
