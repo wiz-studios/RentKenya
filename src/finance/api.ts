@@ -22,3 +22,17 @@ export async function mutate(action:string,payload:Record<string,unknown>){
  if(error)throw Error(error.message);
  return data as Record<string,unknown>;
 }
+
+export type Account = {role:'admin'|'landlord';status:'approved'|'pending'|'suspended'};
+export type AdminLandlord={owner_id:string;email:string;status:'pending'|'approved'|'suspended';created_at:string;updated_at:string;properties:number;units:number};
+export type AdminAudit={id:string;created_at:string;landlord_email:string;old_status:string;new_status:string;reason:string};
+export type AdminSnapshot={counts:{landlords:number;approved:number;pending:number;suspended:number;properties:number;units:number;active_leases:number};landlords:AdminLandlord[];audit:AdminAudit[]};
+async function platformRpc<T>(name:string,args?:Record<string,unknown>):Promise<T>{
+ if(!financeClient)throw Error('RentKenya database setup required.');
+ const {data,error}=await financeClient.rpc(name,args);
+ if(error)throw Error(error.message);
+ return data as T;
+}
+export const loadAccount=()=>platformRpc<Account>('rk_account');
+export const loadAdmin=()=>platformRpc<AdminSnapshot>('rk_admin_snapshot');
+export const setAdminStatus=(id:string,status:string,reason:string)=>platformRpc<{status:string;changed:boolean}>('rk_admin_status',{p_owner:id,p_status:status,p_reason:reason});

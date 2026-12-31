@@ -26,3 +26,20 @@ The default Vite build serves the real product at `/` and `/finance/index.html`.
 The additive migration is `supabase/migrations/20261231192000_rentkenya_finance.sql`. Apply **only this migration** to a dedicated new database, not the historical marketplace migration chain. It was installed on the isolated RentKenya Production Supabase project on 31 December 2026. The public site URL and precise auth callback were configured. No real tenant or financial data was migrated.
 
 See [security and operational requirements](docs/production-reconciliation.md) for launch limitations and the NCBA integration path. In particular, confirm email delivery for external landlords (Supabase's default SMTP has restrictions), set up appropriate backups and privacy/retention processes, run an independent security review and verify provider notification semantics before a wider rollout.
+
+## Platform administration and choice of payment method
+
+RentKenya now has two separately enforced account roles. Landlords sign up, verify email, and request access; only an approved landlord can view or modify its own portfolio. The platform administrator signs in at `/admin`, can approve/suspend/reactivate landlord accounts, and sees account identifiers and aggregate occupancy counts, never tenant names, payment destinations, statements or receipt records. Actions require a reason and leave an audit entry. Suspension applies to database reads and writes immediately; the interface checks status when focused and periodically. All plans are free; payment/subscription billing is not connected.
+
+**Deploy the production finance migration first, then the platform migration** `20261231195000_rentkenya_platform.sql` in the same Supabase project. Bootstrap the verified platform owner from Supabase's trusted SQL editor, after the intended email is confirmed. Never put admin permissions in public sign-up metadata or a browser key. Replace the address below with the exact owner-approved email:
+
+```sql
+INSERT INTO public.rk_platform_admins (user_id)
+SELECT id FROM auth.users
+WHERE lower(email) = lower('owner@example.invalid') AND email_confirmed_at IS NOT NULL
+ON CONFLICT DO NOTHING;
+```
+
+For a public launch, configure custom SMTP for external landlord verification/reset (Supabase's built-in mailer is restricted to team addresses), take tested backups, and review access controls before accepting live tenant records. Automatic payment integrations require the actual receiving landlord's provider/API agreement, signed webhook validation and unique payment identifiers.
+
+Landlords can add independent bank, M-Pesa Paybill/Till, mobile money, cash or other receiving methods. Record confirmed payments individually or import the normalized statement CSV. Payment instructions and receiving destinations are private owner records, not secrets; never enter passwords, PINs or API credentials. Archive methods rather than deleting historical credits; a changed destination requires a new source. No payments are initiated or held by RentKenya.
