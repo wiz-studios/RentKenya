@@ -12,16 +12,20 @@
     "dev:demo": "vite --config vite.demo.config.ts",
     "test": "node --experimental-strip-types --test tests/ledger.test.mjs",
     "typecheck": "tsc --noEmit -p tsconfig.app.json",
-    "test:browser": "node --test tests/workspace.browser.mjs"
+    "test:browser": "node --test tests/workspace.browser.mjs",
+    "test:finance": "node --test tests/finance-db.test.mjs",
+    "test:finance:browser": "node --test tests/finance.browser.mjs"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.39.7",
+    "@supabase/supabase-js-finance": "npm:@supabase/supabase-js@2.121.0",
     "lucide-react": "^0.344.0",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
     "react-router-dom": "^6.22.2"
   },
   "devDependencies": {
+    "@electric-sql/pglite": "0.6.4",
     "@eslint/js": "^9.9.1",
     "@types/react": "^18.3.5",
     "@types/react-dom": "^18.3.0",

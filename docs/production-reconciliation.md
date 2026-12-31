@@ -1,37 +1,27 @@
-# Production reconciliation: implementation gates
+# RentKenya production architecture and operating gates
 
-The sandbox proves the interaction model on fictional data. It is deliberately separate from the legacy Supabase app and must not process actual financial records in its current state.
+## Implemented
 
-## Bank integration
+A dedicated Supabase Free-plan database in the RentKenya organization serves the actual landlord application; no historical marketplace records or demo fixtures are imported. The migration creates ten tables: properties, units, tenants, leases, bills, payment sources, receipts, allocations, maintenance and audit. All have row-level security; authenticated owners can select only their rows, anonymous users have no table access, direct authenticated inserts/updates/deletes are revoked. The validated mutating RPC is security-definer with explicit owner identification from auth.uid(), an empty search path, and an owner-scoped transaction lock. Composite foreign keys enforce ownership independently of app filtering. Bank statement import is atomic for malformed input and deduplicates by source plus original transaction ID. Contradictory IDs are quarantined; exact references allocate only to active bills; residual credits are restricted to the original tenant when linked. Reversals and voids preserve the original records. There is no payment initiation, refund or bank credential handling.
 
-Confirm with NCBA (or an authorized payment provider) whether tenant-initiated transfers into the landlord's existing bank account provide stable transaction IDs, structured tenant or virtual-account references, booking dates, settled status, amount and currency, and reversal identifiers. Obtain documented notification authentication, supported rails, reconciliation export formats, and duplicate/retry behavior. No API credentials or integration have been requested. Do not assume a payment initiation API reports every incoming bank transfer.
+The finance entry uses the dedicated project and current Supabase browser SDK. The older marketplace source and historical demo source remain in Git for reference, not in the production build. The legacy dependency graph still requires separate modernization and security review if ever revived.
 
-Begin with an approved, redacted statement format and synthetic bank fixtures. Use one tenant-specific billing reference per lease-period; if the bank cannot reliably preserve references, evaluate provider-supported virtual accounts. Match a settled KES credit only when the reference maps uniquely to an authorized bill. Do not match on tenant name or amount alone. Send ambiguous records, missing references, excess payments, refunds and reversals to review. Separate a real reversal from an internal allocation correction or refund. Do not move money automatically.
+The database is empty for each new owner. Tenant data is managed by the landlord; this release does not create tenant sign-in accounts or send communications. Property and unit records can be edited, leases ended subject to issued bill constraints, and maintenance tracked. Rent is prorated by calendar days for partial months; review generated bills before using them. This product records settled receipts; it does not itself establish that money arrived at a bank.
 
-## Data model and transactions
+## Verified security and behavior
 
-A proposed persistent model (not deployed):
+- Tested the exact SQL migration on an isolated PostgreSQL-compatible PGlite database with Supabase-like role and auth.uid() fixtures. Five suites cover owner isolation, denial of direct/anonymous writes, proration, overlap prevention, idempotent bills/imports, partial/excess allocations, confirmed reversal, void restrictions, manual allocation and maintenance.
+- Installed the exact tested migration in the new Supabase production project. A production catalog check returned ten tables and all true for row-level security, anonymous reads denied, authenticated direct mutations denied, anonymous RPC denied and authenticated RPC granted. The publicly accessible Data API returned HTTP 401 for anonymous property reads and anonymous snapshot access.
+- Configured the site and explicit finance authentication callback. The sign-up provider is enabled with email confirmation required. No real tenant or finance records were imported or copied.
 
-- Landlord account/membership and verified property ownership, with audited assignments.
-- Rent bill: landlord, lease, billing period, due date, amount_minor, immutable reference; unique lease-period and landlord/reference.
-- Imported bank event: landlord, source account, provider transaction ID, signed payload digest or statement batch reference, currency, amount_minor, date and settlement status; uniqueness on source account + provider ID, plus conflict review for contradictory records.
-- Allocation journal: landlord, bank event, bill, minor units, actor, timestamp; append-only allocation and reversing events. Foreign keys must prevent cross-landlord associations.
-- Import batch and audit records: source, row outcomes, actor, time and reconciliation totals. Do not store unnecessary full bank statement text or payer identity.
+## Before wider customer launch
 
-Use a database transaction (row locks on receipt and bill in stable order) for validating ownership, deduplication, allocation and audit writes. Reject over-allocation, currency mismatch and cross-owner links atomically. No direct writes to balances from the browser. Calculate balances from accepted ledger entries. Do not perform automatic refunds or payment initiation. Store credentials only server-side; verify notification authenticity and reconcile notifications to statements independently.
+- **Email delivery:** verify signup confirmation and password reset with approved recipients. Supabase's built-in email service has restricted recipients and quotas; configure authorized custom transactional SMTP for wider landlord onboarding. Do not disable email verification just to avoid SMTP configuration.
+- **Financial operations:** landlords must validate statements with the bank; do not interpret an uploaded CSV as a bank-confirmed notification. Identify a stable source for each receiving account, prevent reusing different IDs for the same credit, and independently reconcile totals. Define workflow for adjustments to paid bills, rent changes mid-lease, refunds/negative credit entries and archival before supporting complex contracts.
+- **Data management:** enable suitable backup/recovery and retention procedures, account/data deletion handling, secure operator access and monitoring. Audit data transfers and privacy requirements in relevant jurisdictions before collecting real tenant data. The free project has finite capacity and no verified recovery/backups. Do not advertise a security audit or production capacity solely from these tests.
+- **Security:** arrange a separate application security assessment and verify production account creation/reset, multiple real owner accounts, real-device behavior and request concurrency. Keep secret credentials server-side; publishable keys are intentionally browser-readable.
+- **Bank connectivity:** confirm with NCBA or another authorized provider which inbound rails provide stable transaction IDs, settlement state, currency, amount, booking date, structured references or virtual accounts, and reversal identifiers. Obtain official webhook authentication and delivery semantics. Add a dedicated server-side connector with signed notifications, source-account binding, idempotent imports, retry and reconciliation, without trusting browser-supplied purported webhook data. No live API credentials or bank contacts have been requested.
 
-## Access and security
+## Local and production troubleshooting
 
-Before adding financial tables, audit the existing legacy ownership/RLS policies. Earlier migrations allow broadly visible listings and self-submitted properties; they are not a sufficient financial authorization boundary. Require verified ownership and least privilege for landlord and tenant accounts, test that a tenant sees only their own lease and statement, and ensure unauthorized parties cannot create or modify allocations, assignments or bank events. Review existing auth signup/profile creation and schema consistency, eliminate all remaining mock payment displays, and dedicate a non-production database for tests.
-
-Use server-side validated uploads, source-specific canonical IDs, signed hooks, concurrency tests, immutable audit events, encrypted transport, backup/recovery checks, retention and privacy review. Validate real bank statement formats with the provider and customer before enabling matching. Run tenant isolation, retry, reversal, malformed input, and simultaneous-allocation tests in the dedicated database. The browser-only sandbox does not establish these production guarantees.
-
-## Deployment
-
-The public demonstration runs from `npm run build:demo` and serves `dist-demo/` only. It contains fictional data and no auth, storage or Supabase client from the legacy app. A distinct deployment preserves the existing property listing application. No paid services are needed for the demo.
-
-### Local verification — 31 December 2026
-
-Both Vite builds and the TypeScript check passed, along with all 12 ledger unit tests and both Chromium browser suites (desktop and 320/390 px mobile). The desktop test confirms imports, reconciliation, rejection of duplicate credits, allocation, reversal, isolated statement export and reset; no external requests or local/session storage writes occurred.
-
-The original application's dependency audit reported six known advisories (four high and two low) in the legacy router/Supabase dependency graph. An attempted dependency-only upgrade was incompatible with the legacy generated schema types and was reverted. Those dependencies are not imported by the standalone demonstration. Resolve and independently test them, as well as the ownership/RLS gates above, before deploying the legacy app with real financial or tenant data. This is not a full security assessment.
+If the workspace cannot load, show the actual configuration/migration error and prevent changes; never substitute fictional data. The production entry is `/` and `/finance/index.html`. The old `/demo/index.html` redirects to the actual app. A fresh local test uses a disposable database and synthetic account IDs rather than live bank credentials or user records. To deploy elsewhere, apply the finance migration to a dedicated Supabase project and update the public URL/key and auth callback/CSP. Do not enable blanket data API grants.

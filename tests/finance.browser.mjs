@@ -1,0 +1,105 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {createServer} from 'node:http';
+import {readFile} from 'node:fs/promises';
+import {resolve,join,extname} from 'node:path';
+import {PGlite} from '@electric-sql/pglite';
+import {chromium} from 'playwright';
+const owner='11111111-1111-4111-8111-111111111111';
+const second='22222222-2222-4222-8222-222222222222';
+const host='https://epatonritlvwlgsmacin.supabase.co';
+const root=resolve('dist');
+function identity(id,email){return {id,aud:'authenticated',role:'authenticated',email,created_at:'2026-12-01T00:00:00Z',app_metadata:{provider:'email',providers:['email']},user_metadata:{}};}
+function session(user){const b=x=>Buffer.from(JSON.stringify(x)).toString('base64url');return {access_token:b({alg:'HS256',typ:'JWT'})+'.'+b({sub:user.id,role:'authenticated',aud:'authenticated',exp:Math.floor(Date.now()/1000)+3600})+'.test',refresh_token:'local-test-refresh',expires_in:3600,expires_at:Math.floor(Date.now()/1000)+3600,token_type:'bearer',user};}
+test('landlord UI persists properties, units, tenant leases, bills, incoming credits and maintenance through the real PostgreSQL RPC', {timeout:120000},async t=>{
+ const db=new PGlite();t.after(()=>db.close());
+ await db.exec(`CREATE SCHEMA auth;CREATE TABLE auth.users(id uuid PRIMARY KEY);CREATE ROLE anon;CREATE ROLE authenticated;
+ CREATE FUNCTION auth.uid() RETURNS uuid LANGUAGE sql STABLE AS $$ SELECT nullif(current_setting('request.jwt.claim.sub',true),'')::uuid $$;
+ GRANT USAGE ON SCHEMA public,auth TO anon,authenticated; GRANT EXECUTE ON FUNCTION auth.uid() TO anon,authenticated;
+ INSERT INTO auth.users VALUES ('${owner}'),('${second}');`);
+ await db.exec(await readFile('supabase/migrations/20261231192000_rentkenya_finance.sql','utf8'));
+ const server=createServer(async(req,res)=>{
+  const u=new URL(req.url,'http://localhost');const pathname=u.pathname==='/'?'index.html':u.pathname.slice(1);
+  const path=resolve(join(root,pathname));if(!path.startsWith(root+'/')){res.writeHead(404).end();return;}
+  try{const bytes=await readFile(path);res.writeHead(200,{'content-type':{'.html':'text/html','.js':'text/javascript','.css':'text/css'}[extname(path)]||'application/octet-stream'}).end(bytes);}catch{res.writeHead(404).end();}
+ });
+ await new Promise(done=>server.listen(0,'127.0.0.1',done));t.after(()=>new Promise(done=>{server.close(done);server.closeAllConnections();}));
+ const origin='http://127.0.0.1:'+server.address().port;
+ const browser=await chromium.launch({executablePath:process.env.RENT_BROWSER_EXECUTABLE||undefined});t.after(()=>browser.close());
+ let serial=Promise.resolve();
+ async function setupPage(id,email,width=1440){
+  const context=await browser.newContext({viewport:{width,height:900},acceptDownloads:true});
+  const user=identity(id,email);
+  const outside=[];
+  await context.route('**/*',async route=>{
+   const u=new URL(route.request().url());
+   if(u.origin===origin||u.protocol==='blob:'||u.protocol==='data:')return route.continue();
+   if(u.origin!==host){outside.push(u.origin);return route.abort();}
+   const headers={'access-control-allow-origin':'*','access-control-allow-headers':'*','access-control-allow-methods':'*','content-type':'application/json'};
+   if(route.request().method()==='OPTIONS')return route.fulfill({status:204,headers});
+   const reply=(json,status=200)=>route.fulfill({status,headers,body:JSON.stringify(json)});
+   if(u.pathname.endsWith('/auth/v1/token'))return reply(session(user));
+   if(u.pathname.endsWith('/auth/v1/user'))return reply(user);
+   if(u.pathname.endsWith('/auth/v1/logout'))return route.fulfill({status:204,headers});
+   if(u.pathname.includes('/rest/v1/rpc/')){
+     const action=u.pathname.split('/').at(-1);
+     const auth=route.request().headers().authorization;
+     if(!auth?.startsWith('Bearer '))return reply({message:'Authentication missing'},401);
+     const data=route.request().postDataJSON()||{};
+     const run=async()=>{
+      try{
+       await db.exec('RESET ROLE');await db.query("SELECT set_config('request.jwt.claim.sub',$1,false)",[id]);await db.exec('SET ROLE authenticated');
+       const r=action==='rk_snapshot'?await db.query('SELECT public.rk_snapshot() AS r'):await db.query('SELECT public.rk_mutate($1,$2::jsonb) AS r',[data.p_action,JSON.stringify(data.p_payload)]);
+       return reply(r.rows[0].r);
+      }catch(e){return reply({message:e.message,code:e.code},400);}
+     };
+     serial=serial.then(run,run);return serial;
+   }
+   return reply({message:'Unrecognized test endpoint'},404);
+  });
+  const page=await context.newPage();page.setDefaultTimeout(12000);
+  await page.goto(origin);
+  await page.getByLabel('Email address').fill(email);
+  await page.getByLabel('Password',{exact:true}).fill('SyntheticPasswordOnly!123');
+  await page.getByRole('button',{name:'Sign in',exact:true}).click();
+  await page.getByRole('heading',{name:'Overview',exact:true}).waitFor();
+  await page.getByText('Get started with your first property').waitFor();
+  assert.deepEqual(outside,[]);
+  return {page,context,outside};
+ }
+ const {page,outside}=await setupPage(owner,'owner@example.invalid');
+ const nav=async name=>page.locator('.rk-sidebar nav').getByRole('button',{name,exact:true}).click();
+ const status=async text=>page.getByRole('status').filter({hasText:text}).waitFor();
+ await nav('Properties & units');
+ await page.getByLabel('Property name').fill('Test Court');
+ await page.getByLabel('Town / county').fill('Test Town');
+ await page.getByRole('button',{name:'Add property',exact:true}).click();await status('Property saved.');
+ await page.getByRole('heading',{name:'Units · Test Court'}).waitFor();
+ await page.getByLabel('Unit number / name').fill('U01');await page.getByLabel('Asking rent (KES)').fill('25000');
+ await page.getByRole('button',{name:'Add unit',exact:true}).click();await status('Unit saved.');
+ await page.getByRole('button',{name:'Edit',exact:true}).click();await page.getByLabel('Property name').fill('Updated Court');await page.getByRole('button',{name:'Save changes'}).click();
+ await page.getByRole('heading',{name:'Units · Updated Court'}).waitFor();
+ if(process.env.RENT_SCREENSHOTS)await page.screenshot({path:'../live-property-local.png',fullPage:true});
+ await nav('Tenants & leases');await page.getByLabel('Tenant name').fill('Test Resident');await page.getByRole('button',{name:'Add tenant'}).click();await status('Tenant saved.');
+ await page.locator('select[name="tenant_id"]').selectOption({label:'Test Resident'});
+ await page.locator('select[name="unit_id"]').selectOption({index:1});
+ await page.getByLabel('Start date').fill('2026-12-01');
+ await page.getByLabel('Agreed monthly rent (KES)').fill('25000');
+ await page.getByRole('button',{name:'Create lease'}).click();await status('Lease created.');
+ await nav('Rent bills');await page.getByLabel('Billing month').fill('2026-12');
+ await page.getByRole('button',{name:'Generate rent bills'}).click();await status('1 new bill');
+ const ref=await page.locator('tbody code').first().innerText();assert.match(ref,/^RK-/);
+ await nav('Reconciliation');await page.getByLabel('Source nickname').fill('Test source');await page.getByRole('button',{name:'Add payment source'}).click();await status('Payment source added');
+ await page.getByLabel('Statement CSV').fill('transaction_id,date,reference,amount\nLOCAL-TEST-1,2026-12-05,'+ref+',10000.00');
+ await page.getByRole('button',{name:'Preview import'}).click();
+ await page.getByRole('button',{name:'Apply imported credits'}).click();await status('Statement processed.');
+ await nav('Rent bills');assert.match(await page.locator('tbody').innerText(),/10,000.00/);
+ await nav('Maintenance');await page.locator('select[name="unit_id"]').selectOption({index:1});await page.getByLabel('Issue',{exact:true}).fill('Test fixture repair');await page.getByRole('button',{name:'Add maintenance request'}).click();await status('Maintenance request recorded.');
+ await page.getByLabel('Status for Test fixture repair').selectOption('resolved');await status('Maintenance status updated.');
+ await page.reload();await page.getByRole('heading',{name:'Overview',exact:true}).waitFor();await nav('Properties & units');await page.getByRole('heading',{name:'Units · Updated Court'}).waitFor();
+ const other=await setupPage(second,'second@example.invalid',390);assert.ok(await other.page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
+ await other.page.getByRole('button',{name:'Toggle navigation'}).click();
+ await other.page.locator('.rk-sidebar nav').getByRole('button',{name:'Properties & units'}).click();
+ await other.page.getByText('No properties added yet.').waitFor();
+ assert.equal(await other.page.getByText('Updated Court').count(),0);assert.deepEqual(outside,[]);
+});

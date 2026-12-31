@@ -1,0 +1,92 @@
+import {parseMinor,money} from '../rent-ops/ledger';
+export {parseMinor,money};
+export type Property={id:string;name:string;location:string;property_type:string;address:string;description:string};
+export type Unit={id:string;property_id:string;label:string;asking_rent_minor:number;condition:'available'|'maintenance'};
+export type Tenant={id:string;name:string;phone:string;email:string};
+export type Lease={id:string;unit_id:string;tenant_id:string;start_date:string;end_date:string|null;rent_minor:number;due_day:number};
+export type Bill={id:string;lease_id:string;period:string;due_date:string;amount_minor:number;reference:string;voided_at:string|null;void_reason:string|null};
+export type Source={id:string;name:string};
+export type Credit={id:string;source_id:string;external_id:string;booked_date:string;reference:string;amount_minor:number;reversed_at:string|null;reversal_reason:string|null};
+export type Allocation={id:string;receipt_id:string;bill_id:string;amount_minor:number};
+export type Maintenance={id:string;unit_id:string;title:string;details:string;priority:string;status:string;created_at:string;resolved_at:string|null};
+export type Audit={id:string;action:string;target_id:string|null;detail:Record<string,unknown>;created_at:string};
+export type Snapshot={properties:Property[];units:Unit[];tenants:Tenant[];leases:Lease[];bills:Bill[];sources:Source[];receipts:Credit[];allocations:Allocation[];maintenance:Maintenance[];audit:Audit[]};
+export type BankRow={external_id:string;date:string;reference:string;amount_minor:number};
+export function today(){
+ const parts=new Intl.DateTimeFormat('en-GB',{timeZone:'Africa/Nairobi',year:'numeric',month:'2-digit',day:'2-digit'}).formatToParts();
+ const by=Object.fromEntries(parts.map(p=>[p.type,p.value]));return by.year+'-'+by.month+'-'+by.day;
+}
+export function activeLease(l:Lease,on=today()){return l.start_date<=on&&(!l.end_date||l.end_date>=on);}
+export function unitLabel(s:Snapshot,id:string){const u=s.units.find(u=>u.id===id);return u?(s.properties.find(p=>p.id===u.property_id)?.name||'Property')+' / '+u.label:'Unit unavailable';}
+export function billName(s:Snapshot,b:Bill){const l=s.leases.find(l=>l.id===b.lease_id);return l?{tenant:s.tenants.find(t=>t.id===l.tenant_id)?.name||'Tenant unavailable',unit:unitLabel(s,l.unit_id),tenantId:l.tenant_id}:{tenant:'Tenant unavailable',unit:'Unit unavailable',tenantId:''};}
+export const paid=(s:Snapshot,id:string)=>s.allocations.filter(a=>a.bill_id===id&&s.receipts.some(r=>r.id===a.receipt_id&&!r.reversed_at)).reduce((n,a)=>n+a.amount_minor,0);
+export const outstanding=(s:Snapshot,b:Bill)=>b.voided_at?0:Math.max(0,b.amount_minor-paid(s,b.id));
+export const remaining=(s:Snapshot,r:Credit)=>r.reversed_at?0:r.amount_minor-s.allocations.filter(a=>a.receipt_id===r.id).reduce((n,a)=>n+a.amount_minor,0);
+export function totals(s:Snapshot,period:string){
+ const bills=s.bills.filter(b=>!b.voided_at&&b.period===period);
+ const expected=bills.reduce((n,b)=>n+b.amount_minor,0);
+ const collected=bills.reduce((n,b)=>n+paid(s,b.id),0);
+ return {expected,collected,due:expected-collected,overdue:s.bills.filter(b=>!b.voided_at&&b.due_date<today()).reduce((n,b)=>n+outstanding(s,b),0),unallocated:s.receipts.reduce((n,r)=>n+remaining(s,r),0),paid:bills.filter(b=>outstanding(s,b)===0).length,total:bills.length};
+}
+export function eligible(s:Snapshot,r:Credit){
+ const alloc=s.allocations.find(a=>a.receipt_id===r.id);
+ const linked=s.bills.find(b=>b.id===alloc?.bill_id)||s.bills.find(b=>b.reference===r.reference);
+ const tenant=linked?billName(s,linked).tenantId:null;
+ return s.bills.filter(b=>!b.voided_at&&outstanding(s,b)>0&&(!tenant||billName(s,b).tenantId===tenant));
+}
+export function billStatus(s:Snapshot,b:Bill){return b.voided_at?'Voided':outstanding(s,b)===0?'Paid':paid(s,b.id)>0?'Partial':b.due_date<today()?'Overdue':'Due';}
+function csvRows(input:string){
+ if(input.length>100000)throw Error('CSV must be below 100 kB.');
+ const rows:string[][]=[];let row:string[]=[],cell='',quoted=false,closed=false;
+ const push=()=>{row.push(cell);cell='';closed=false;};
+ const line=()=>{push();rows.push(row);row=[];};
+ const text=input.replace(/^\uFEFF/,'').replace(/\r\n/g,'\n').replace(/\r/g,'\n');
+ for(let i=0;i<text.length;i++){
+  const c=text[i];
+  if(quoted){if(c==='"'){if(text[i+1]==='"'){cell+='"';i++;}else{quoted=false;closed=true;}}else cell+=c;}
+  else if(c===',')push();else if(c==='\n')line();else if(c==='"'&&!cell&&!closed)quoted=true;else if(c==='"'||closed)throw Error('Malformed CSV quoting.');else cell+=c;
+ }
+ if(quoted)throw Error('Unclosed CSV quote.');
+ if(row.length||cell||closed)line();
+ return rows.filter(r=>r.some(v=>v.trim()));
+}
+export function parseBankCsv(text:string):BankRow[]{
+ const rows=csvRows(text);
+ if(rows[0]?.map(x=>x.trim().toLowerCase()).join(',')!=='transaction_id,date,reference,amount')throw Error('Use the columns transaction_id,date,reference,amount in that order.');
+ if(rows.length<2||rows.length>501)throw Error('Supply 1–500 settled KES credits.');
+ return rows.slice(1).map((r,i)=>{
+  try{
+   if(r.length!==4)throw Error('Expected exactly 4 columns.');
+   const external_id=r[0].trim(),date=r[1].trim(),reference=r[2].trim().toUpperCase();
+   if(!external_id||external_id.length>100||reference.length>120)throw Error('Invalid ID or reference.');
+   const d=new Date(date+'T00:00:00Z');
+   if(!/^\d{4}-\d{2}-\d{2}$/.test(date)||isNaN(d.getTime())||d.toISOString().slice(0,10)!==date||date>today())throw Error('Invalid or future booking date.');
+   return {external_id,date,reference,amount_minor:parseMinor(r[3])};
+  }catch(e){throw Error('Row '+(i+2)+': '+(e instanceof Error?e.message:'Invalid row'));}
+ });
+}
+export type Preview={row:BankRow;status:'Matched'|'Partial'|'Unallocated'|'Duplicate'|'Conflict';allocated:number;billId:string|null};
+export function preview(s:Snapshot,source:string,rows:BankRow[]):Preview[]{
+ const previous=new Map(s.receipts.filter(r=>r.source_id===source).map(r=>[r.external_id,{date:r.booked_date,reference:r.reference,amount_minor:r.amount_minor}]));
+ const conflict=new Set<string>(),batch=new Map<string,BankRow>();
+ const equal=(a:Pick<BankRow,'date'|'reference'|'amount_minor'>,b:BankRow)=>a.date===b.date&&a.reference===b.reference&&a.amount_minor===b.amount_minor;
+ for(const row of rows){const old=batch.get(row.external_id);if(old&&!equal(old,row))conflict.add(row.external_id);else batch.set(row.external_id,row);}
+ const left=new Map(s.bills.filter(b=>!b.voided_at).map(b=>[b.id,outstanding(s,b)]));
+ return rows.map(row=>{
+  const old=previous.get(row.external_id);
+  if(conflict.has(row.external_id)||old&&!equal(old,row))return {row,status:'Conflict',allocated:0,billId:null};
+  if(old)return {row,status:'Duplicate',allocated:0,billId:null};
+  previous.set(row.external_id,row);
+  const bill=s.bills.find(b=>!b.voided_at&&b.reference===row.reference);
+  const before=bill?left.get(bill.id)||0:0;
+  const allocated=Math.min(before,row.amount_minor);
+  if(bill)left.set(bill.id,before-allocated);
+  return {row,status:allocated===0?'Unallocated':allocated===before&&allocated===row.amount_minor?'Matched':'Partial',allocated,billId:bill?.id??null};
+ });
+}
+export function statement(s:Snapshot,tenant:string){
+ const bills=s.bills.filter(b=>billName(s,b).tenantId===tenant);
+ const cell=(v:unknown)=>'"'+String(v??'').replace(/^[=+\-@\t\r\n]/,m=>"'"+m).replace(/"/g,'""')+'"';
+ const dec=(v:number)=>(v/100).toFixed(2);
+ return [['billing_month','unit','bill_reference','due_date','billed_kes','allocated_kes','balance_kes','status'],...bills.map(b=>[b.period.slice(0,7),billName(s,b).unit,b.reference,b.due_date,dec(b.amount_minor),dec(paid(s,b.id)),dec(outstanding(s,b)),billStatus(s,b)])].map(row=>row.map(cell).join(',')).join('\r\n');
+}
