@@ -42,6 +42,7 @@ test('landlord UI persists properties, units, tenant leases, bills, incoming cre
    assert.match(csp,/frame-ancestors 'none'/);assert.doesNotMatch(csp,/script-src[^;]*unsafe-inline/);
    assert.match(response.headers.get('cache-control')||'',/no-store/);nonces.add(nonce);
  }assert.equal(nonces.size,3,'Each route request must receive a unique CSP nonce');
+ const guide=await fetch(origin+'/guides/rentkenya-landlord-guide.pdf');assert.ok(guide.ok);assert.match(guide.headers.get('content-type')||'',/application\/pdf/);assert.equal(Buffer.from(await guide.arrayBuffer()).subarray(0,5).toString(),'%PDF-');
  const browser=await chromium.launch({executablePath:process.env.RENT_BROWSER_EXECUTABLE||undefined});t.after(()=>browser.close());
  let serial=Promise.resolve();
  async function setupPage(id,email,width=1440,expected='Overview'){
@@ -76,15 +77,20 @@ test('landlord UI persists properties, units, tenant leases, bills, incoming cre
   });
   const page=await context.newPage();page.setDefaultTimeout(12000);
   await page.goto(origin+(id===admin?'/admin':''));
+  const loginGuide=page.getByRole('link',{name:'Landlord user guide (PDF)'});
+  await loginGuide.waitFor();assert.equal(await loginGuide.getAttribute('href'),'/guides/rentkenya-landlord-guide.pdf');assert.equal(await loginGuide.getAttribute('target'),'_blank');
   await page.getByLabel('Email address').fill(email);
   await page.getByLabel('Password',{exact:true}).fill('SyntheticPasswordOnly!123');
   await page.getByRole('button',{name:'Sign in',exact:true}).click();
   await page.getByRole('heading',{name:expected,exact:true}).waitFor();
-  if(expected==='Overview')await page.getByText('Get started with your first property').waitFor();
+  if(expected==='Overview'){await page.getByText('Get started with your first property').waitFor();await page.getByRole('link',{name:'Read guide (PDF)'}).waitFor();}
+  if(expected==='Landlord approval pending')await page.getByRole('link',{name:'Read the landlord user guide (PDF)'}).waitFor();
   assert.deepEqual(outside,[]);
   return {page,context,outside};
  }
  const {page,outside}=await setupPage(owner,'owner@example.invalid');
+ const guideNav=page.getByRole('link',{name:'Help & User Guide'});await guideNav.waitFor();assert.equal(await guideNav.getAttribute('href'),'/guides/rentkenya-landlord-guide.pdf');
+
  const nav=async name=>page.locator('.rk-sidebar nav').getByRole('button',{name,exact:true}).click();
  const status=async text=>page.getByRole('status').filter({hasText:text}).waitFor();
  await nav('Properties & units');
@@ -241,6 +247,7 @@ test('landlord UI persists properties, units, tenant leases, bills, incoming cre
  await other.page.getByRole('heading',{name:'Overview',exact:true}).waitFor();
  assert.ok(await other.page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
  await other.page.getByRole('button',{name:'Toggle navigation'}).click();
+ await other.page.getByRole('link',{name:'Help & User Guide'}).waitFor();
  await other.page.locator('.rk-sidebar nav').getByRole('button',{name:'Properties & units'}).click();
  await other.page.getByText('No properties added yet.').waitFor();
  assert.equal(await other.page.getByText('Updated Court').count(),0);assert.deepEqual(outside,[]);
